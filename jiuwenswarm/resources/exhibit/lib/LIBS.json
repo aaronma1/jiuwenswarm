@@ -1,0 +1,26 @@
+{
+  "echarts": {
+    "file": "echarts-5.5.1.min.js",
+    "version": "5.5.1",
+    "sha256": "e84270bd0cd5bdf60fefc26d00c2a391cb2e81f4d26a7a9ee16185a54773a3cf",
+    "size": 1030855,
+    "source": "https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js",
+    "license": "Apache-2.0"
+  },
+  "mermaid": {
+    "file": "mermaid-12.3.0.min.js",
+    "version": "12.3.0",
+    "sha256": "336df803d87a38b70a01e736e666c8f7601d2ce42f5e47c8fafe5d721074b9a3",
+    "size": 5537838,
+    "source": "https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js",
+    "license": "MIT"
+  },
+  "html-to-image": {
+    "file": "html-to-image-1.11.11.js",
+    "version": "1.11.11",
+    "sha256": "0181b9a4ea3351540751b2e72b6baecb5c2297093fcb0bd2af94fc531cb0fbda",
+    "size": 19568,
+    "source": "https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js",
+    "license": "MIT"
+  }
+}

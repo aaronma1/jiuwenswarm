@@ -32,6 +32,8 @@ from agent_gateway.common.mode_matrix import is_team_mode
 # Wire byte budgets
 # ---------------------------------------------------------------------------
 
+# Blocks of a tool result's raw_output that the frontend parses as data (MCP Apps, exhibits): never trimmed.
+RICH_BLOCK_KEYS = ("mcp_app", "exhibit")
 _HISTORY_PAGE_SIZE = 50
 _HISTORY_WIRE_STRING_LIMIT = 16 * 1024
 _HISTORY_WIRE_METADATA_STRING_LIMIT = 256
@@ -265,18 +267,22 @@ def _minimal_history_record_for_wire(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _restore_mcp_app_block(original: dict[str, Any], sanitized: dict[str, Any]) -> None:
-    """Keep an MCP App tool result (``raw_output.mcp_app``) byte-for-byte.
+    """Keep an MCP App or exhibit tool result (``raw_output.mcp_app``, ``raw_output.exhibit``) byte-for-byte.
 
     The app's ``structuredContent`` is data the app parses; depth/list/string
     truncation would hand it values like ``"<truncated>"`` where it expects
-    numbers and crash it on history restore. The per-record size budget below
-    still applies: an oversized record collapses and drops the block entirely.
+    numbers and crash it on history restore. The exhibit block is read the
+    same way by the exhibit card. The per-record size budget below still
+    applies: an oversized record collapses and drops the block entirely.
     """
     raw_output = original.get("raw_output")
-    block = raw_output.get("mcp_app") if isinstance(raw_output, dict) else None
     sanitized_raw = sanitized.get("raw_output")
-    if isinstance(block, dict) and isinstance(sanitized_raw, dict):
-        sanitized_raw["mcp_app"] = block
+    if not (isinstance(raw_output, dict) and isinstance(sanitized_raw, dict)):
+        return
+    for key in RICH_BLOCK_KEYS:
+        block = raw_output.get(key)
+        if isinstance(block, dict):
+            sanitized_raw[key] = block
 
 
 def is_restorable_history_record(record: Any) -> bool:

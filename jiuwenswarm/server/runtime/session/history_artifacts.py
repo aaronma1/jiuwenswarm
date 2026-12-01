@@ -12,6 +12,7 @@ from typing import Any, Iterable
 
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import lifecycle as lc
+from jiuwenswarm.server.wire_truncate import RICH_BLOCK_KEYS
 
 INLINE_BYTES = 64 * 1024
 PREVIEW_CHARS = 2048
@@ -146,7 +147,7 @@ def externalize_payload(session_id: str, payload: dict[str, Any], *, fields: Ite
 
 def _display_metadata(value: dict[str, Any]) -> dict[str, Any]:
     """Keep rich-tool projections within the existing raw-output wire budget."""
-    result = {"mcp_app": value["mcp_app"]} if "mcp_app" in value else {}
+    result = {key: value[key] for key in RICH_BLOCK_KEYS if key in value}
     used = 2
     for chunk in json_chunks(result):
         used += len(chunk)

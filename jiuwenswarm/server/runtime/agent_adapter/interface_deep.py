@@ -478,6 +478,8 @@ from jiuwenswarm.agents.harness.common.tools.archive_tools import (
     inspect_archive,
 )
 from jiuwenswarm.agents.harness.common.tools.diff_tools import diff_files
+from jiuwenswarm.agents.harness.common.tools.exhibit_tool import get_exhibit_tool
+from jiuwenswarm.common.exhibit.settings import exhibit_enabled
 from jiuwenswarm.agents.harness.common.tools.docx_tools import read_docx
 from jiuwenswarm.agents.harness.common.tools.pdf_tools import read_pdf
 from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
@@ -11738,6 +11740,10 @@ class JiuWenSwarmDeepAdapter:
                 "_cua_delegation_approval_rail",
                 self._build_cua_delegation_approval_rail,
             ),
+            _RailBuildInfo(
+                "_exhibit_format_rail",
+                self._build_exhibit_format_rail,
+            ),
             *([_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
               if group is not None else self._permission_interrupt_rail_infos(config_base)),
             _RailBuildInfo(
@@ -12836,6 +12842,12 @@ class JiuWenSwarmDeepAdapter:
         ]:
             self._register_shared_tool(wtool)
             tool_cards.append(wtool.card)
+
+        # Built-in exhibits: one shared tool, gated by exhibit.enabled in config.yaml.
+        if exhibit_enabled():
+            exhibit_tool = get_exhibit_tool()
+            self._register_shared_tool(exhibit_tool)
+            tool_cards.append(exhibit_tool.card)
 
         # 付费搜索工具：有任意一个付费 key 就注册
         if is_paid_search_enabled():
@@ -24662,6 +24674,31 @@ class JiuWenSwarmDeepAdapter:
     def _resolve_cua_card_language(self) -> str:
         """Resolve the cua approval card language; read each time a card is raised."""
         return self._resolve_runtime_language()
+
+
+    def _build_exhibit_format_rail(self) -> Any | None:
+        """Ask the user how a new exhibit opens and confirm exhibit deletes.
+
+        Left out when the exhibit feature is off. Cron runs have no
+        interactive approval, so they are left without it, like the cua rail.
+        """
+        if self._is_cron_execution:
+            return None
+        try:
+            from jiuwenswarm.common.exhibit.settings import exhibit_enabled
+
+            if not exhibit_enabled():
+                return None
+            from jiuwenswarm.agents.harness.common.rails.exhibit_format_rail import (
+                ExhibitFormatRail,
+            )
+
+            return ExhibitFormatRail()
+        except Exception as exc:
+            logger.warning(
+                "[%s] ExhibitFormatRail create failed: %s", type(self).__name__, exc
+            )
+            return None
 
 
     async def _load_enterprise_config(

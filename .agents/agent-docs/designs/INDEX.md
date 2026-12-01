@@ -26,9 +26,11 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
+| [jiuwenswarm/extensions](#module-jiuwenswarm-extensions) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
+| [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
@@ -99,6 +101,12 @@ generated: true
 
 ## jiuwenswarm/agents/harness/common
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-0506-exhibit-native](proposals/D-20261202-0506-exhibit-native/design.md) | Built-in Exhibits design | draft | aaron | tooling | 2026-12-02 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -135,6 +143,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
+| [D-20261202-0506-exhibit-native](proposals/D-20261202-0506-exhibit-native/design.md) | Built-in Exhibits design | draft | aaron | tooling | 2026-12-02 |
 | [SDD-0026](proposals/SDD-0026-trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
@@ -151,6 +160,12 @@ generated: true
 
 ## jiuwenswarm/common
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-0506-exhibit-native](proposals/D-20261202-0506-exhibit-native/design.md) | Built-in Exhibits design | draft | aaron | tooling | 2026-12-02 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -166,6 +181,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
+
+<a id="module-jiuwenswarm-extensions"></a>
+
+## jiuwenswarm/extensions
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-0506-exhibit-native](proposals/D-20261202-0506-exhibit-native/design.md) | Built-in Exhibits design | draft | aaron | tooling | 2026-12-02 |
 
 <a id="module-jiuwenswarm-extensions-app_market"></a>
 
@@ -196,6 +221,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [SDD-0025](proposals/SDD-0025-trajectory-session-store-and-serving/design.md) | 轨迹数据面：会话级 SQLite 存储、实时变更提示与读取 API | draft | @alan_cheng | observability | 2026-09-15 |
+
+<a id="module-jiuwenswarm-resources"></a>
+
+## jiuwenswarm/resources
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-0506-exhibit-native](proposals/D-20261202-0506-exhibit-native/design.md) | Built-in Exhibits design | draft | aaron | tooling | 2026-12-02 |
 
 <a id="module-jiuwenswarm-resources-agent-workspace-skills"></a>
 
@@ -267,6 +302,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
+| [D-20261202-0506-exhibit-native](proposals/D-20261202-0506-exhibit-native/design.md) | Built-in Exhibits design | draft | aaron | tooling | 2026-12-02 |
 
 ### 开发中 (active)
 

@@ -81,7 +81,7 @@ from jiuwenswarm.common.tool_display import (
 from jiuwenswarm.common.context_window import resolve_context_window_tokens
 from jiuwenswarm.common.utils import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
-from jiuwenswarm.server.wire_truncate import _json_wire_size
+from jiuwenswarm.server.wire_truncate import RICH_BLOCK_KEYS, _json_wire_size
 
 _TODO_TOOL_NAMES = frozenset(["todo_write"])
 _TERMINAL_PROJECTION_STATE_ATTRIBUTE = "_jiuwenswarm_terminal_projection_v1"
@@ -132,17 +132,21 @@ def _bounded_raw_output(raw_output: Any) -> tuple[Any, bool]:
     """Return ``raw_output`` sized for the wire, and whether it was trimmed.
 
     Long strings are cut to the same limit as ``result``; if that is still too
-    large, only the ``mcp_app`` block is kept. ``mcp_app`` is never trimmed:
-    MCP Apps parse it as data (see ``wire_truncate._restore_mcp_app_block``).
+    large, only the ``mcp_app`` and ``exhibit`` blocks are kept. Those blocks
+    are never trimmed: MCP Apps and the exhibit card parse them as data (see
+    ``wire_truncate._restore_mcp_app_block``).
     """
     if _json_wire_size(raw_output) <= _RAW_OUTPUT_WIRE_BUDGET_BYTES:
         return raw_output, False
-    mcp_app = raw_output.get("mcp_app") if isinstance(raw_output, dict) else None
+    kept = {
+        key: raw_output[key] for key in RICH_BLOCK_KEYS
+        if isinstance(raw_output, dict) and raw_output.get(key) is not None
+    }
     trimmed = _cut_long_strings(raw_output)
-    if mcp_app is not None:
-        trimmed["mcp_app"] = mcp_app
+    if kept:
+        trimmed.update(kept)
     if _json_wire_size(trimmed) > _RAW_OUTPUT_WIRE_BUDGET_BYTES:
-        trimmed = {} if mcp_app is None else {"mcp_app": mcp_app}
+        trimmed = dict(kept)
     return trimmed, True
 
 
@@ -1506,11 +1510,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 logger.warning("[StreamEventRail] tool result artifact unavailable; emitting preview", exc_info=True)
                 projected = {key: _artifact_failure_preview(value) for key, value in full_values.items()}
                 if raw_output is not None and isinstance(projected.get("raw_output"), str):
-                    mcp_app = raw_output.get("mcp_app") if isinstance(raw_output, dict) else None
-                    preview_app = _artifact_failure_preview(mcp_app) if mcp_app is not None else None
-                    projected["raw_output"] = (
-                        {"mcp_app": mcp_app} if preview_app is mcp_app and mcp_app is not None else {}
-                    )
+                    # Keep the blocks that fit unchanged (mcp_app, exhibit); a block the preview would cut is dropped.
+                    projected["raw_output"] = {
+                        key: raw_output[key] for key in RICH_BLOCK_KEYS
+                        if isinstance(raw_output, dict) and raw_output.get(key) is not None
+                        and _artifact_failure_preview(raw_output[key]) is raw_output[key]
+                    }
                     projected["raw_output_truncated"] = True
             # Only small values reach str(); large structured replies have
             # already been streamed to JSON without constructing a huge repr.

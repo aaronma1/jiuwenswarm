@@ -108,6 +108,10 @@ BUILTIN_TOOL_DISCOVERY: dict[str, ToolDiscoveryMetadata] = {
     "uninstall_skill": _entry("Uninstall a local skill.", "卸载 删除 技能"),
     "powershell": _entry("Run terminal commands and scripts with PowerShell.", "终端 命令行 执行命令 PowerShell 脚本"),
     "user_todos": _entry("Manage the user's personal tasks, meetings, reminders, and plans.", "待办 日程 会议 提醒 计划"),
+    "exhibit": _entry(
+        "Create, update and show interactive HTML exhibits: charts, reports, slides and trackers.",
+        "展品 交互页面 图表 报告 幻灯片 仪表盘 可视化 HTML",
+    ),
     "enter_worktree": _entry(
         "Create or resume an isolated Git worktree and enter it.",
         "创建 进入 恢复 Git worktree 工作树 隔离分支",

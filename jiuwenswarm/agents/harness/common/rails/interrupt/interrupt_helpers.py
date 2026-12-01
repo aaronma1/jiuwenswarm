@@ -1581,7 +1581,8 @@ def _resolve_question_text(question: Mapping[str, Any], fallback_query: str) -> 
 def _build_multi_questions(questions_data: list, fallback_query: str = "") -> list:
     """Build frontend PendingQuestionItem list from questions data.
 
-    有选项的问题: 保留原始选项 + 追加 __other__ (自定义输入)
+    有选项的问题: 保留原始选项 + 追加 __other__ (自定义输入)；问题带
+    ``allow_other: False`` 时不追加，只能在给定选项中选择
     无选项的问题: 不追加 __other__, 前端应直接进入自由输入模式
 
     问题若声明了 ``inputs``，该键原样带出，本函数不解释其内容。
@@ -1604,7 +1605,9 @@ def _build_multi_questions(questions_data: list, fallback_query: str = "") -> li
                 for opt in raw_options
                 if isinstance(opt, dict)
             ]
-            options.append({"label": "Other", "description": "Custom input"})
+            # A rail-owned question whose options are the whole choice opts out of "Other".
+            if q.get("allow_other") is not False:
+                options.append({"label": "Other", "description": "Custom input"})
         else:
             options = []
         question_payload = {
