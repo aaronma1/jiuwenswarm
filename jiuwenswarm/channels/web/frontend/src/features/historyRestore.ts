@@ -2254,6 +2254,7 @@ function buildToolExecutionsFromReplay(toolReplay: HistoryToolReplayItem[]): Too
       skillTree: n.skillTree,
       ...(n.mermaid ? { mermaid: n.mermaid } : {}),
       ...(n.mcpApp ? { mcpApp: n.mcpApp } : {}),
+      ...(n.exhibit ? { exhibit: n.exhibit } : {}),
       ...(n.timedOut ? { timedOut: true as const } : {}),
       ...(n.beamSearch ? { beamSearch: n.beamSearch } : {}),
       reviewer: n.reviewer,

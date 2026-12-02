@@ -58,6 +58,13 @@ rea:
 a4p:
   enabled: false
 
+# Built-in Exhibits: interactive HTML pages the agent writes and the user views in the app.
+exhibit:
+  enabled: true
+  # After show saves a page, open it in a headless Edge/Chrome/Chromium to check it.
+  # Skipped automatically when no such browser is found.
+  render_check: true
+
 symphony:
   capability:
     # sources 缺省时使用工作区 skills 目录。Skill 和专家来源可以共用一棵分类树。

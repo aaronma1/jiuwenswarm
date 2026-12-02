@@ -1,4 +1,4 @@
-export type TeamPanelActiveTab = 'planning' | 'team' | 'organization' | 'artifacts' | 'review' | 'browser';
+export type TeamPanelActiveTab = 'planning' | 'team' | 'organization' | 'artifacts' | 'review' | 'browser' | 'exhibit';
 export type TeamPanelDetailTab = 'members' | 'group';
 
 export interface TeamPanelState {
@@ -22,6 +22,7 @@ const VALID_ACTIVE_TABS = new Set<TeamPanelActiveTab>([
   'artifacts',
   'review',
   'browser',
+  'exhibit',
 ]);
 const VALID_DETAIL_TABS = new Set<TeamPanelDetailTab>(['members', 'group']);
 

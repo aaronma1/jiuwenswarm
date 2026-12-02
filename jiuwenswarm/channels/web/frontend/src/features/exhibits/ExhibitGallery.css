@@ -1,0 +1,265 @@
+/* The Exhibits page. Colours come from the theme variables only. */
+
+.exhibit-gallery {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface-page);
+}
+
+.exhibit-gallery__header {
+  flex: none;
+  padding: 24px 32px 16px;
+}
+
+.exhibit-gallery__scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 32px 32px;
+}
+
+.exhibit-gallery__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 48px 16px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.exhibit-gallery__error-detail {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+/* Cards: as many as fit in one row (galleryModel.CARD_MIN_WIDTH and CARD_GAP). */
+.exhibit-gallery__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.exhibit-gallery__card-wrap,
+.exhibit-gallery__row-wrap {
+  position: relative;
+}
+
+.exhibit-gallery__card {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.exhibit-gallery__card:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--effect-shadow-md);
+}
+
+.exhibit-gallery__card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 12px;
+}
+
+.exhibit-gallery__card-title,
+.exhibit-gallery__row-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.exhibit-gallery__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exhibit-gallery__kind {
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
+.exhibit-gallery__date {
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Thumbnails: a picture of the page at 5:3, or the live page scaled down when no picture can be made. */
+.exhibit-gallery__thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 5 / 3;
+  overflow: hidden;
+  background: var(--color-surface-muted);
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.exhibit-gallery__thumb--mini {
+  width: 80px;
+  flex: none;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
+.exhibit-gallery__thumb img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+}
+
+.exhibit-gallery__skeleton {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+}
+
+.exhibit-gallery__live {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.exhibit-gallery__live iframe {
+  display: block;
+  border: 0;
+  transform-origin: 0 0;
+  background: transparent;
+}
+
+/* Rows */
+.exhibit-gallery__rows {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--color-border-default);
+}
+
+.exhibit-gallery__row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 80px minmax(0, 1fr) minmax(0, 200px) minmax(0, 200px) 64px;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--color-border-default);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.exhibit-gallery__row:hover {
+  background: var(--color-surface-hover);
+}
+
+@media (max-width: 900px) {
+  .exhibit-gallery__row {
+    grid-template-columns: 80px minmax(0, 1fr) minmax(0, 180px) 64px;
+  }
+  .exhibit-gallery__row > .exhibit-gallery__date:last-of-type {
+    display: none;
+  }
+}
+
+/* Pin and menu: shown on hover or focus, and always for a pinned exhibit (the pin). */
+.exhibit-gallery__actions {
+  position: absolute;
+  display: flex;
+  gap: 2px;
+}
+
+/* On a card, the buttons sit on the thumbnail's top-right corner. */
+.exhibit-gallery__card-wrap .exhibit-gallery__actions {
+  top: 8px;
+  right: 8px;
+  gap: 4px;
+}
+
+.exhibit-gallery__card-wrap .exhibit-gallery__icon-button {
+  background: var(--color-surface-popover);
+  box-shadow: var(--effect-shadow-sm);
+}
+
+.exhibit-gallery__row-wrap .exhibit-gallery__actions {
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+}
+
+.exhibit-gallery__icon-button {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.exhibit-gallery__card-wrap:hover .exhibit-gallery__icon-button,
+.exhibit-gallery__row-wrap:hover .exhibit-gallery__icon-button,
+.exhibit-gallery__icon-button:focus-visible,
+.exhibit-gallery__icon-button[aria-expanded='true'],
+.exhibit-gallery__icon-button.is-on {
+  opacity: 1;
+}
+
+.exhibit-gallery__icon-button:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+
+.exhibit-gallery__icon-button.is-on {
+  color: var(--color-action-primary);
+}
+
+/* An open exhibit */
+.exhibit-gallery__viewer-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.exhibit-gallery__viewer {
+  flex: 1 1 0%;
+  min-height: 0;
+}
+

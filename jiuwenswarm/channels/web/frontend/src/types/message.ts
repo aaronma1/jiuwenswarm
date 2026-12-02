@@ -257,6 +257,21 @@ export interface ToolResult {
   reviewer?: AutoReviewerMetadata;
   /** MCP Apps：工具声明了 ui:// 界面时，由后端附带的渲染所需信息。 */
   mcpApp?: McpAppResult;
+  /** Built-in exhibit tool: the exhibit this call created or read, shown as a card. */
+  exhibit?: ExhibitResult;
+}
+
+export type ExhibitView = 'page' | 'slides' | 'document';
+
+/** Projection of the `exhibit` block in an exhibit tool result's raw_output. */
+export interface ExhibitResult {
+  exhibitId: string;
+  version: number;
+  title: string;
+  /** View to open first. */
+  view: ExhibitView;
+  /** Page check notes for the user. */
+  notes?: string[];
 }
 
 /** MCP Apps (io.modelcontextprotocol/ui) tool-result projection. */

@@ -1,5 +1,5 @@
 import { readOutputOrder } from '../sessionOutput';
-import type { McpAppResult, OutputOrder } from '../../types/message';
+import type { ExhibitResult, McpAppResult, OutputOrder } from '../../types/message';
 import { parseSkillTreePath, type SkillTreePath } from '../../types/skillTree';
 import { parseBeamSearchProgress, type BeamSearchProgress } from '../../types/beamSearch';
 import type { AutoReviewerMetadata } from '../../types';
@@ -256,6 +256,7 @@ export interface NormalizedToolResult {
   mermaid?: string;
   reviewer?: AutoReviewerMetadata;
   mcpApp?: McpAppResult;
+  exhibit?: ExhibitResult;
 }
 
 /** Project the backend's ``raw_output.mcp_app`` block (MCP Apps tool UI). */
@@ -273,6 +274,29 @@ export function parseMcpAppResult(value: unknown): McpAppResult | undefined {
     resourceUri,
     arguments: asRecord(record.arguments) ?? {},
     ...(toolResult ? { toolResult } : {}),
+  };
+}
+
+const EXHIBIT_VIEWS = new Set(['page', 'slides', 'document']);
+
+/** Project the backend's `raw_output.exhibit` block (built-in exhibit tool); malformed blocks are dropped. */
+export function parseExhibitResult(value: unknown): ExhibitResult | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const { exhibit_id: exhibitId, version, title, view, notes } = record;
+  if (typeof exhibitId !== 'string' || !exhibitId.trim()) return undefined;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) return undefined;
+  if (typeof title !== 'string') return undefined;
+  if (typeof view !== 'string' || !EXHIBIT_VIEWS.has(view)) return undefined;
+  const noteList = Array.isArray(notes)
+    ? notes.filter((note): note is string => typeof note === 'string' && note.trim() !== '')
+    : [];
+  return {
+    exhibitId,
+    version,
+    title,
+    view: view as ExhibitResult['view'],
+    ...(noteList.length > 0 ? { notes: noteList } : {}),
   };
 }
 
@@ -422,6 +446,7 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
       ? plannedGraphToMermaid(rawOutputRecord)
       : undefined;
   const mcpApp = parseMcpAppResult(rawOutputRecord?.mcp_app);
+  const exhibit = parseExhibitResult(rawOutputRecord?.exhibit);
 
   return {
     toolName,
@@ -435,6 +460,7 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     beamSearch,
     ...(mermaid ? { mermaid } : {}),
     ...(mcpApp ? { mcpApp } : {}),
+    ...(exhibit ? { exhibit } : {}),
     reviewer,
   };
 }

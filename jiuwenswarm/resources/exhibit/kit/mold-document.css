@@ -1,0 +1,17 @@
+h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+p, li { orphans: 2; widows: 2; }  /* CSS's and Word's widow/orphan default */
+figure, table, pre, blockquote, img, svg, canvas, .exhibit-diagram-wrap, .exhibit-mold-keep,
+.ex-callout, .ex-panel, .ex-stats, .ex-stat, .ex-quote, .ex-compare, .ex-terms > *, .ex-steps > li, .ex-score { break-inside: avoid; }
+.exhibit-page-card { background: var(--exhibit-sheet-bg, #fff) !important; }
+/* The paginator's page width includes its margins (the document preset sizes boxes that way); a freeform
+   page may not, so the sheet does it itself. Content can't run past the page's right margin. */
+.exhibit-mold-sheet { box-sizing: border-box !important; }
+/* The pages are centred in the window: the page's own body width and side margins don't apply. */
+html.exhibit-paged body { max-width: none !important; width: auto !important; margin-left: 0 !important; margin-right: 0 !important;
+  padding-left: 0 !important; padding-right: 0 !important; }
+.exhibit-mold-sheet * { max-width: 100%; box-sizing: border-box; }
+/* Code wraps at the page's margin, as on paper, instead of scrolling. */
+.exhibit-mold-sheet pre { white-space: pre-wrap !important; overflow-wrap: anywhere; }
+/* On paper, content that grows after the pages were laid out (a page's own print rules, a late redraw)
+   runs onto another page instead of being cut off at the last one. */
+@media print { html.exhibit-paged .exhibit-mold-sheet { height: auto !important; overflow: visible !important; } }

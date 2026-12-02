@@ -1,0 +1,28 @@
+@page { size: 13.333in 7.5in; margin: 0; }
+html.exhibit-molded, html.exhibit-molded body { margin:0 !important; padding:0 !important; max-width:none !important; width:auto !important; height:auto !important; overflow:visible !important; background:var(--exhibit-slide-bg, #fff) !important; }
+html.exhibit-molded body > :not(.exhibit-deck) { display:none !important; }
+.exhibit-deck { counter-reset: exhibit-slide; }
+/* --exhibit-scale: 1 while the slides are laid out; then the window's fit on screen, and 13.333 in / 960 px
+   on paper. */
+.exhibit-page { width:calc(960px * var(--exhibit-scale, 1)); height:calc(540px * var(--exhibit-scale, 1)); overflow:hidden; break-after:page; position:relative; }
+.exhibit-page:last-child { break-after:auto; }
+@media print { :root { --exhibit-scale: 1.33333 !important; } .exhibit-page { display:block !important; box-shadow:none !important; } }
+/* The Slides view: one slide at a time, centred and fitted to the window (the viewer's slide control
+   moves between them, as for a slide deck). */
+html.exhibit-slides-view .exhibit-deck { position:fixed; inset:0; display:grid; place-items:center; background:#e9e8e4; }
+html.exhibit-slides-view .exhibit-page { position:fixed; left:-100000px; top:0; box-shadow:0 1px 3px rgba(0,0,0,.12),0 8px 24px rgba(0,0,0,.08); }
+html.exhibit-slides-view .exhibit-page.active { position:relative; left:auto; }
+@media (prefers-color-scheme: dark) { html.exhibit-slides-view .exhibit-deck { background:#1b1b1a; } }
+.exhibit-slide { width:960px; height:540px; box-sizing:border-box; padding:58px 67px 62px; display:flex; flex-direction:column;
+  overflow:hidden; position:relative; counter-increment:exhibit-slide; background:var(--exhibit-slide-bg, #fff); transform-origin:0 0; }
+.exhibit-deck.scaled .exhibit-slide { transform:scale(var(--exhibit-scale, 1)); }
+.exhibit-slide > .exhibit-slide-title { margin:0 0 25px !important; padding:0 !important; border:0 !important; font-size:34px !important; line-height:1.12 !important; font-weight:700 !important; letter-spacing:-.015em; text-wrap:balance; }
+.exhibit-slide-body { flex:1; min-height:0; overflow:hidden; }
+.exhibit-slide-body > :first-child { margin-top:0 !important; }
+.exhibit-slide:not(.title)::after { content:attr(data-n); position:absolute; right:29px; bottom:23px; font-size:12.5px; color:#8a8a85; font-variant-numeric:tabular-nums; }
+.exhibit-slide.title, .exhibit-slide.section { justify-content:center; padding-left:86px; }
+.exhibit-slide.title::before, .exhibit-slide.section::before { content:""; position:absolute; left:58px; top:30%; bottom:30%; width:6px; border-radius:99px; background:var(--exhibit-slide-accent, #ff8821); }
+.exhibit-slide.title > .exhibit-slide-title { font-size:52px !important; font-weight:750 !important; }
+.exhibit-slide.section > .exhibit-slide-title { font-size:44px !important; }
+.exhibit-slide.title .exhibit-slide-body, .exhibit-slide.section .exhibit-slide-body { flex:0 1 auto; color:var(--exhibit-slide-muted, #6b6b66); }
+.exhibit-slide.title .exhibit-slide-body > p { font-size:23px !important; line-height:1.35 !important; margin:18px 0 0 !important; max-width:80%; }

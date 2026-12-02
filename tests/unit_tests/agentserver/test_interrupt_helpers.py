@@ -1136,6 +1136,33 @@ def test_build_multi_questions_appends_other_for_valid_options():
     assert [opt["label"] for opt in questions[0]["options"]] == ["A", "B", "Other"]
 
 
+def test_build_multi_questions_leaves_out_other_when_the_question_opts_out():
+    """A rail-owned question whose options are the whole choice sets allow_other False."""
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        _build_multi_questions,
+    )
+
+    options = [{"label": "A", "description": "opt a"}, {"label": "B", "description": "opt b"}]
+
+    questions = _build_multi_questions(
+        [
+            {"question": "Default?", "options": options},
+            {"question": "Closed?", "options": options, "allow_other": False},
+            {"question": "Open?", "options": options, "allow_other": True},
+            {"question": "Free text?", "allow_other": False},
+        ]
+    )
+
+    assert [[opt["label"] for opt in q["options"]] for q in questions] == [
+        ["A", "B", "Other"],
+        ["A", "B"],
+        ["A", "B", "Other"],
+        [],
+    ]
+    # The flag is an input for this builder only; it is not part of the card payload.
+    assert all("allow_other" not in q for q in questions)
+
+
 def test_build_multi_questions_survives_a_question_without_text():
     """A missing question key must not take the whole conversion down.
 

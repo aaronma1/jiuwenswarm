@@ -2,3 +2,4 @@
 jiuwenswarm/server/runtime/agent_adapter/browser_runtime_network_guard.js text eol=lf
 .agents/agent-docs/INDEX.md merge=union
 .agents/agent-docs/*/INDEX.md merge=union
+jiuwenswarm/resources/exhibit/lib/** -text -diff

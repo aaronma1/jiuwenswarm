@@ -360,6 +360,8 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     "websockets",
     # The extension loader opens extension.py from disk in frozen builds.
     *collect_submodules("jiuwenswarm.extensions.app_market"),
+    # The exhibit plugin's extension.py imports these from the extension loader, outside the entry point graph.
+    *collect_submodules("jiuwenswarm.common.exhibit"),
     "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     "loguru",
     "dotenv",

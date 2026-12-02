@@ -267,6 +267,7 @@ import { executeDesktopSave } from './utils/desktopSave';
 import { restoreSessionEquipment } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
+import { useOpenExhibit } from './features/exhibits/exhibitPanel';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
 import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
 import type { ApplicationPluginNavKey } from './applicationPlugins/types';
@@ -1557,6 +1558,7 @@ function AppContent({
   const resetHarnessStore = useHarnessStore((s) => s.reset);
   const isElectron = Boolean(window.jiuwenDesktop?.isElectron);
   const appMarketPreview = useSessionStore(s => s.runtimes[sessionId ?? '']?.appMarketPreview);
+  const openExhibit = useOpenExhibit(sessionId);
   const webUIPanels = useWebUIPanels({
     slotId: 'conversation.panel.right',
     sessionId: sessionId && sessionId !== NEW_CONVERSATION_ID ? sessionId : null,
@@ -1573,7 +1575,7 @@ function AppContent({
     handleToggleDetailPanel(true);
   }, [webUIPanels.openRequest, webUIPanels.consumeOpenRequest, webUIPanels.panels, sessionId, mode, handleToggleDetailPanel]);
   const toolPanelHasContent = useMemo(() => {
-    if (appMarketPreview) return true;
+    if (appMarketPreview || openExhibit) return true;
     // Electron 下工具面板始终可达（内置浏览器页签等桌面能力），但新建会话首页
     // 没有任何会话内容，悬浮收起条不应出现（tool-panel-collapsed 首页闪现 bug）。
     if (isElectron) return sessionId !== NEW_CONVERSATION_ID;
@@ -1593,7 +1595,7 @@ function AppContent({
           || hasMessages
           || hasCodeEnvironment;
     }
-  }, [appMarketPreview, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, webUIPanels.panels.length]);
+  }, [appMarketPreview, openExhibit, isElectron, mode, todos.length, subagentCount, teamTaskEvents.length, teamTasks.length, teamMembers.length, extensionReady?.runtimePath, messages.length, isRestoringTeamHistory, sessionId, sessionProject?.work_mode, panelExpanded, panelPreference.panelId, webUIPanels.panels.length]);
   // 单 agent 模式同样复用集群模式的展开布局（百分比宽度 + 可拖拽分割线），
   // 避免右侧面板与聊天面板平分空间导致宽度与集群模式不一致；auto_harness 走收起态分支。
   // 心跳面板打开时，团队/代码审核面板让出右侧工作区（两者互斥，不共同占用宽度）。
@@ -2063,6 +2065,7 @@ function AppContent({
             skillTree: n.skillTree,
             ...(n.mermaid ? { mermaid: n.mermaid } : {}),
             ...(n.mcpApp ? { mcpApp: n.mcpApp } : {}),
+            ...(n.exhibit ? { exhibit: n.exhibit } : {}),
             ...(n.timedOut ? { timedOut: true } : {}),
             ...(n.beamSearch ? { beamSearch: n.beamSearch } : {}),
             reviewer: n.reviewer,
@@ -3586,6 +3589,7 @@ function AppContent({
                 skillTree: n.skillTree,
                 ...(n.mermaid ? { mermaid: n.mermaid } : {}),
                 ...(n.mcpApp ? { mcpApp: n.mcpApp } : {}),
+                ...(n.exhibit ? { exhibit: n.exhibit } : {}),
                 ...(n.timedOut ? { timedOut: true } : {}),
                 ...(n.beamSearch ? { beamSearch: n.beamSearch } : {}),
                 reviewer: n.reviewer,

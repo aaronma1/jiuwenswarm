@@ -43,6 +43,7 @@
 | [ppt-creation](capabilities/ppt-creation/SKILL.md) | 演示文稿内容与版式创作 |
 | [baoyu-image-gen](capabilities/baoyu-image-gen/SKILL.md) | AI 图像生成、参考图与批量生图 |
 | [financial-document-parser](capabilities/financial-document-parser/SKILL.md) | 财务文档解析 |
+| [exhibit](capabilities/exhibit/SKILL.md) | 交互式展品：报告、幻灯片、仪表盘、计算器与清单，可保存数据与版本，在右侧面板打开 |
 
 ## 项目与协作
 

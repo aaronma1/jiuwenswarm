@@ -2721,6 +2721,32 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     return () => window.removeEventListener('chat-input-sync', handler);
   }, []);
 
+  // Text another part of the app hands to the chat (an exhibit's quote or reference): appended after the
+  // draft, chips kept. Only a message box on screen takes it; the sender starts a new chat otherwise.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { text?: unknown; handled?: boolean } | undefined;
+      const el = inputRef.current;
+      const sid = useChatStore.getState().activeSessionId;
+      if (!detail || detail.handled || typeof detail.text !== 'string' || !el || !sid) return;
+      if (!el.isConnected || el.getClientRects().length === 0) return;
+      detail.handled = true;
+      el.focus();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      const draft = readComposerText(el);
+      const gap = !draft.trim() ? '' : draft.endsWith('\n\n') ? '' : draft.endsWith('\n') ? '\n' : '\n\n';
+      insertPlainText(el, gap + detail.text);
+      useChatStore.getState().setInputValue(sid, readComposerText(el), readComposerSkillPositions(el));
+    };
+    window.addEventListener('chat-input-append', handler);
+    return () => window.removeEventListener('chat-input-append', handler);
+  }, []);
+
   /** 从 contenteditable 提取纯文本（技能 chip 不进入纯文本，其它 token 展开为可提交文本） */
   const extractPlainText = useCallback((): string => {
     const el = inputRef.current;
@@ -3981,8 +4007,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     sel?.addRange(range);
 
     // 先更新 store 中的 selectedSkills，再插入 chip DOM
-    useSessionStore.getState().addSelectedSkill(sid, detail.skillName);
-    insertSkillChip(detail.skillName);
+    // (an event with only text, such as an exhibit quote starting a new chat, has no skill)
+    if (detail.skillName) {
+      useSessionStore.getState().addSelectedSkill(sid, detail.skillName);
+      insertSkillChip(detail.skillName);
+    }
 
     // 如果有后缀文本（如"帮我修改这个技能"），追加到 chip 之后
     if (detail.suffixText) {

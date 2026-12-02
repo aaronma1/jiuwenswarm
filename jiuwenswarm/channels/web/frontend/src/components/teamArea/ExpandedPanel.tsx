@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, type ReactNode } from 'react';
 import { useFullscreenPanel } from '../../hooks';
 import { useSessionArtifactsCount } from '../ArtifactsPanel';
 import { ArtifactExpandedPanel } from '../ArtifactsPanel';
+import { resolvePreviewableArtifact } from '../ArtifactsPanel/artifactPreviewRegistry';
 import { ExpandedPanelTabs, useExpandedPanelTabs, type PanelTabAddAction, type PanelTabItem } from './ExpandedPanelTabs';
 import { OrgInfoPanel } from './OrgInfoPanel';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
@@ -29,7 +30,8 @@ export interface ExpandedPanelProps {
   renderMiddleTabContent: () => ReactNode;
   renderPlanningContent: () => ReactNode;
   renderBrowserContent?: () => ReactNode;
-  additionalTab?: PanelTabItem & { content: ReactNode; actions?: ReactNode };
+  /** Closable tabs after the built-in ones (app preview, exhibit), each with its own content. */
+  additionalTabs?: Array<PanelTabItem & { content: ReactNode; actions?: ReactNode }>;
   additionalPanels?: ExpandedPanelContribution[];
   addTab?: PanelTabAddAction;
   testIdPrefix?: string;
@@ -51,7 +53,7 @@ export function ExpandedPanel({
   renderMiddleTabContent,
   renderPlanningContent,
   renderBrowserContent,
-  additionalTab,
+  additionalTabs = [],
   additionalPanels = [],
   addTab,
   testIdPrefix = 'tool-panel',
@@ -62,7 +64,10 @@ export function ExpandedPanel({
   const mode = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.mode);
   const showOrganization = organizationUiEnabled && mode === 'team';
   const tabPanelId = useId();
-  const artifactsCount = useSessionArtifactsCount();
+  const listedArtifactsCount = useSessionArtifactsCount();
+  // Items opened through the preview registry (session assets) are not in the listed artifacts;
+  // count the selected one so the artifacts tab exists and can show it.
+  const artifactsCount = listedArtifactsCount || (resolvePreviewableArtifact(selectedArtifactId) ? 1 : 0);
   const {
     ref: fullscreenRef,
     isFullscreen,
@@ -88,11 +93,12 @@ export function ExpandedPanel({
   }, [shouldFullscreen, onCollapse, toggleFullscreen]);
 
   const selectedPanel = additionalPanels.find((panel) => panel.key === activeTab);
-  const resolvedTab = additionalTab?.key === activeTab ? activeTab : selectedPanel?.key ?? (activeTab === 'organization' && showOrganization ? 'organization' :
+  const extraTab = additionalTabs.find((tab) => tab.key === activeTab);
+  const resolvedTab = extraTab ? activeTab : selectedPanel?.key ?? (activeTab === 'organization' && showOrganization ? 'organization' :
     resolveActiveTab(activeTab === 'organization' ? 'planning' : activeTab, artifactsCount, reviewPanel));
 
   const tabs = useExpandedPanelTabs({ middleTab, showMiddleTab, artifactsCount, reviewPanel, showBrowserTab });
-  if (additionalTab) tabs.push(additionalTab);
+  tabs.push(...additionalTabs);
   if (showOrganization) tabs.push({
     key: 'organization',
     label: t('team.org.tab'),
@@ -107,7 +113,7 @@ export function ExpandedPanel({
       className="flex h-full flex-col overflow-hidden bg-card"
     >
       <ExpandedPanelTabs
-        actions={!selectedPanel && resolvedTab === additionalTab?.key ? additionalTab.actions : undefined}
+        actions={!selectedPanel && extraTab ? extraTab.actions : undefined}
         tabs={tabs}
         activeTab={resolvedTab}
         onTabChange={onTabChange}
@@ -127,7 +133,7 @@ export function ExpandedPanel({
         role="tabpanel"
         aria-labelledby={`${tabPanelId}-${encodeURIComponent(resolvedTab)}`}
       >
-        {additionalTab?.key === resolvedTab ? additionalTab.content : selectedPanel ? selectedPanel.content : resolvedTab === 'organization' && showOrganization ? <OrgInfoPanel /> : resolvedTab === middleTab.key ? (
+        {extraTab ? extraTab.content : selectedPanel ? selectedPanel.content : resolvedTab === 'organization' && showOrganization ? <OrgInfoPanel /> : resolvedTab === middleTab.key ? (
           renderMiddleTabContent()
         ) : resolvedTab === 'artifacts' ? (
           <ArtifactExpandedPanel
