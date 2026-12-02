@@ -138,6 +138,8 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [meta, setMeta] = useState<ExhibitMeta | null>(null);
   const [version, setVersion] = useState<number | undefined>(requestedVersion);
+  /** The exhibit's selected version as stored: the viewer updates it when it shows another. */
+  const selectedVersion = useRef<number | undefined>(undefined);
   const [freeformView, setFreeformView] = useState<ExhibitView>(initialView ?? 'page');
   const [page, setPage] = useState<ExhibitPage | null>(null);
   const [error, setError] = useState<LoadError | null>(null);
@@ -179,7 +181,8 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
       .then((loadedMeta) => {
         if (cancelled) return;
         setMeta(loadedMeta);
-        setVersion((current) => current ?? loadedMeta.latest);
+        selectedVersion.current = loadedMeta.selected ?? loadedMeta.latest;
+        setVersion((current) => current ?? selectedVersion.current);
         setFreeformView((current) => (initialView ? current : isExhibitView(loadedMeta.view) ? loadedMeta.view : current));
       })
       .catch((err: unknown) => {
@@ -205,7 +208,13 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
     placeRestored.current = false;
     getExhibitPage(exhibitId, version, view, lang)
       .then((loadedPage) => {
-        if (!cancelled) setPage(loadedPage);
+        if (cancelled) return;
+        setPage(loadedPage);
+        // The version shown is the one the exhibit opens in next time, and the one the gallery pictures.
+        if (loadedPage.version !== selectedVersion.current) {
+          selectedVersion.current = loadedPage.version;
+          void updateExhibit(exhibitId, { selected: loadedPage.version }).catch(() => undefined);
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(toLoadError(err));

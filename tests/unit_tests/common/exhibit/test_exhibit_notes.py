@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from jiuwenswarm.common.exhibit import notes, store
+from jiuwenswarm.common.exhibit import exhibits, notes
 
 CHART = '<div id="c"></div><script>exhibit.chart("#c", {type: "line", x: [1], series: {A: [1]}%s})</script>'
 
@@ -16,7 +16,7 @@ def test_diagram_notes_for_the_pages_own_mermaid():
     assert '<pre class="exhibit-diagram">' in note
     assert "loads or uses Mermaid itself" in note
     assert "Exhibit then draws it in the page's colours, light and dark." in note
-    assert store.EDITS_HINT in note
+    assert exhibits.EDITS_HINT in note
     assert "loads or uses Mermaid itself" in notes.diagram_note('<div class="mermaid">graph TD; A-->B</div>')
     assert "loads or uses Mermaid itself" in notes.diagram_note("<script>import mermaid from 'mermaid'</script>")
 

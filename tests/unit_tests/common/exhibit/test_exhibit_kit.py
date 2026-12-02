@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.common.exhibit import kit, locate, store
+from jiuwenswarm.common.exhibit import exhibits, kit, locate
 
 LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 CHARTED = '<html><head></head><body><div id="c"></div><script>exhibit.chart("#c", {type: "line"})</script></body></html>'
@@ -268,9 +268,9 @@ def test_old_preset_pages_get_their_own_scripts():
 
 
 def test_the_viewer_and_the_check_get_different_bridges(root):
-    meta, _ = store.save_version("T", "<p>x</p>")
-    store.apply_data_op(meta["id"], {"op": "set", "key": "streak", "value": 5})
-    store.apply_data_op(meta["id"], {"op": "set", "key": "html", "value": "</script><b>" + chr(0x2028)})
+    meta, _ = exhibits.save_version("T", "<p>x</p>")
+    exhibits.apply_data_op(meta["id"], {"op": "set", "key": "streak", "value": 5})
+    exhibits.apply_data_op(meta["id"], {"op": "set", "key": "html", "value": "</script><b>" + chr(0x2028)})
     viewer = kit.inject_bridge(PLAIN, exhibit_id=meta["id"])
     checked = kit.inject_bridge(PLAIN, check=True, exhibit_id=meta["id"])
     assert '"exhibit-print"' in viewer and 'const values = ' not in viewer

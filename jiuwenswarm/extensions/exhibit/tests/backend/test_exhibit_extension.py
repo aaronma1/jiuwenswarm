@@ -13,7 +13,7 @@ from agent_gateway.extensions import application_host
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from jiuwenswarm.common.exhibit import check, export, locate, picture, settings, store
+from jiuwenswarm.common.exhibit import check, exhibits, export, locate, picture, settings
 from jiuwenswarm.extensions.exhibit import extension as exhibit_extension
 from jiuwenswarm.extensions.exhibit.extension import ExhibitApplicationPlugin
 
@@ -44,7 +44,6 @@ class FakeChannel:
 def _root(tmp_path, monkeypatch):
     folder = tmp_path / "exhibits"
     monkeypatch.setattr(locate, "exhibits_root", lambda: folder)
-    monkeypatch.setattr(locate, "pictures_root", lambda: tmp_path / "pictures")
     return folder
 
 
@@ -63,7 +62,7 @@ async def _call(channel: FakeChannel, method: str, params):
 
 
 def _save(title: str = "Sales", html: str = "<html><head></head><body><p>Hello</p></body></html>"):
-    meta, _ = store.save_version(title, html)
+    meta, _ = exhibits.save_version(title, html)
     return meta["id"]
 
 
@@ -75,7 +74,7 @@ def test_binds_every_method_as_local_only(channel):
 @pytest.mark.asyncio
 async def test_get_returns_metadata_and_versions(root, channel):
     exhibit_id = _save()
-    store.save_version("Sales", "<html><head></head><body>v2</body></html>", exhibit_id=exhibit_id)
+    exhibits.save_version("Sales", "<html><head></head><body>v2</body></html>", exhibit_id=exhibit_id)
     reply = await _call(channel, "exhibit.get", {"exhibit_id": exhibit_id})
     assert reply["ok"]
     payload = reply["payload"]
@@ -150,7 +149,7 @@ async def test_page_policy_allows_no_host_but_the_lib_origin(root, channel):
 @pytest.mark.asyncio
 async def test_page_views_and_versions(root, channel):
     exhibit_id = _save()
-    store.save_version("Sales", "<html><head></head><body>second</body></html>", exhibit_id=exhibit_id)
+    exhibits.save_version("Sales", "<html><head></head><body>second</body></html>", exhibit_id=exhibit_id)
     latest = (await _call(
         channel, "exhibit.page", {"exhibit_id": exhibit_id, "view": "slides", "lib_base": LIB_BASE},
     ))["payload"]
@@ -165,7 +164,7 @@ async def test_page_views_and_versions(root, channel):
 @pytest.mark.asyncio
 async def test_page_defaults_to_the_saved_view(root, channel):
     exhibit_id = _save()
-    store.set_view(exhibit_id, "document")
+    exhibits.set_view(exhibit_id, "document")
     payload = (await _call(channel, "exhibit.page", {"exhibit_id": exhibit_id, "lib_base": LIB_BASE}))["payload"]
     assert payload["view"] == "document"
 
@@ -232,7 +231,7 @@ async def test_data_set_get_all_delete_clear(root, channel):
     assert (await data(op="all"))["payload"] == {"value": {"name": "x"}}
     assert (await data(op="clear"))["payload"] == {}
     assert (await data(op="all"))["payload"] == {"value": {}}
-    assert store.read_data(exhibit_id) == {}
+    assert exhibits.read_data(exhibit_id) == {}
 
 
 @pytest.mark.asyncio
@@ -242,7 +241,7 @@ async def test_data_set_get_all_delete_clear(root, channel):
     {"op": "get"},
     {"op": "set", "key": ""},
     {"op": "delete", "key": 5},
-    {"op": "set", "key": "k" * (store.MAX_KEY_CHARS + 1)},
+    {"op": "set", "key": "k" * (exhibits.MAX_KEY_CHARS + 1)},
 ])
 async def test_data_refuses_bad_operations(root, channel, params):
     exhibit_id = _save()
@@ -256,10 +255,10 @@ async def test_data_over_one_megabyte_is_refused_and_keeps_the_old_data(root, ch
     assert (await _call(channel, "exhibit.data", {"exhibit_id": exhibit_id, "op": "set", "key": "a", "value": 1}))["ok"]
     reply = await _call(
         channel, "exhibit.data",
-        {"exhibit_id": exhibit_id, "op": "set", "key": "big", "value": "x" * (store.MAX_DATA_BYTES + 1)},
+        {"exhibit_id": exhibit_id, "op": "set", "key": "big", "value": "x" * (exhibits.MAX_DATA_BYTES + 1)},
     )
     assert not reply["ok"] and reply["code"] == "data_too_large"
-    assert store.read_data(exhibit_id) == {"a": 1}
+    assert exhibits.read_data(exhibit_id) == {"a": 1}
 
 
 @pytest.mark.asyncio
@@ -268,8 +267,8 @@ async def test_update_changes_view_and_title(root, channel):
     reply = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "view": "slides", "title": "Renamed"})
     assert reply["ok"], reply
     assert reply["payload"]["view"] == "slides" and reply["payload"]["title"] == "Renamed"
-    assert store.exhibit_view(store.load_meta(exhibit_id)) == "slides"
-    assert store.load_meta(exhibit_id)["title"] == "Renamed"
+    assert exhibits.exhibit_view(exhibits.load_meta(exhibit_id)) == "slides"
+    assert exhibits.load_meta(exhibit_id)["title"] == "Renamed"
     only_title = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "title": "Again"})
     assert only_title["payload"]["title"] == "Again" and only_title["payload"]["view"] == "slides"
 
@@ -289,16 +288,38 @@ async def test_update_refuses_bad_patches_without_changing_anything(root, channe
     exhibit_id = _save()
     reply = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, **patch})
     assert not reply["ok"] and reply["code"] == "invalid_params"
-    meta = store.load_meta(exhibit_id)
-    assert meta["title"] == "Sales" and store.exhibit_view(meta) == "page" and not store.is_pinned(exhibit_id)
+    meta = exhibits.load_meta(exhibit_id)
+    assert meta["title"] == "Sales" and exhibits.exhibit_view(meta) == "page" and not exhibits.is_pinned(exhibit_id)
 
 
 @pytest.mark.asyncio
-async def test_unreadable_exhibit_gets_an_error_reply(root, channel):
+async def test_an_unreadable_record_reads_as_no_exhibit(root, channel):
+    # As in the plugin's store: an exhibit whose record can't be read is left out, not half shown.
     exhibit_id = _save()
     (root / exhibit_id / "meta.json").write_text("{not json", encoding="utf-8")
     reply = await _call(channel, "exhibit.get", {"exhibit_id": exhibit_id})
-    assert not reply["ok"] and reply["code"] == "exhibit_unreadable"
+    assert not reply["ok"] and reply["code"] == "exhibit_not_found"
+
+
+@pytest.mark.asyncio
+async def test_the_selected_version_is_opened_pictured_and_set_by_the_viewer(root, channel, monkeypatch):
+    exhibit_id = _save()
+    exhibits.save_version("Sales", "<html><head></head><body>second</body></html>", exhibit_id=exhibit_id)
+    got = (await _call(channel, "exhibit.get", {"exhibit_id": exhibit_id}))["payload"]
+    assert (got["latest"], got["selected"]) == (2, 2)
+    updated = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "selected": 1})
+    assert updated["ok"] and updated["payload"]["selected"] == 1
+    page = (await _call(channel, "exhibit.page", {"exhibit_id": exhibit_id, "lib_base": LIB_BASE}))["payload"]
+    assert page["version"] == 1 and "second" not in page["html"]  # no version asked: the one last picked
+    listed = (await _call(channel, "exhibit.list", {}))["payload"]["exhibits"][0]
+    assert (listed["latest"], listed["selected"]) == (2, 1)
+    asked = []
+    monkeypatch.setattr(picture, "gallery_picture", lambda e, v, dark=False: asked.append(v) or (b"PNG", True))
+    await _call(channel, "exhibit.picture", {"exhibit_id": exhibit_id})
+    assert asked == [1]
+    for bad in (0, 3, "1", True):
+        reply = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "selected": bad})
+        assert not reply["ok"], bad
 
 
 def test_is_enabled_follows_the_exhibit_setting(monkeypatch):
@@ -361,12 +382,12 @@ async def test_register_extensions_registers_one_plugin():
 @pytest.mark.asyncio
 async def test_list_returns_summaries_pinned_first_with_paging(root, channel, monkeypatch):
     times = itertools.count(1)
-    monkeypatch.setattr(store, "now", lambda: f"2026-12-02T00:00:{next(times):02d}+00:00")
+    monkeypatch.setattr(exhibits, "now", lambda: f"2026-12-02T00:00:{next(times):02d}+00:00")
     first = _save("First")
     second = _save("Second")
     third = _save("Third")
-    store.save_version("Third", "<html><head></head><body>v2</body></html>", exhibit_id=third)
-    store.set_pinned(first, True)
+    exhibits.save_version("Third", "<html><head></head><body>v2</body></html>", exhibit_id=third)
+    exhibits.set_pinned(first, True)
     reply = await _call(channel, "exhibit.list", {})
     assert reply["ok"], reply
     payload = reply["payload"]
@@ -404,9 +425,9 @@ async def test_list_refuses_bad_params(root, channel, params):
 async def test_update_pins_and_unpins(root, channel):
     exhibit_id = _save()
     pinned = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "pinned": True})
-    assert pinned["ok"] and pinned["payload"]["pinned"] is True and store.is_pinned(exhibit_id)
+    assert pinned["ok"] and pinned["payload"]["pinned"] is True and exhibits.is_pinned(exhibit_id)
     unpinned = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "pinned": False})
-    assert unpinned["payload"]["pinned"] is False and not store.is_pinned(exhibit_id)
+    assert unpinned["payload"]["pinned"] is False and not exhibits.is_pinned(exhibit_id)
     missing = await _call(channel, "exhibit.update", {"exhibit_id": "gone-123456", "pinned": True})
     assert not missing["ok"] and missing["code"] == "exhibit_not_found"
 
@@ -417,7 +438,7 @@ async def test_delete_removes_exhibits_and_lists_those_that_do_not_exist(root, c
     reply = await _call(channel, "exhibit.delete", {"exhibit_ids": [first, "gone-123456", second, first]})
     assert reply["ok"], reply
     assert reply["payload"] == {"deleted": [first, second], "missing": ["gone-123456"]}
-    assert [m["id"] for m in store.list_exhibits()] == [keep]
+    assert [m["id"] for m in exhibits.list_exhibits()] == [keep]
 
 
 @pytest.mark.asyncio
@@ -426,13 +447,13 @@ async def test_delete_refuses_bad_ids_and_deletes_nothing(root, channel, ids):
     exhibit_id = _save()
     reply = await _call(channel, "exhibit.delete", {"exhibit_ids": ids})
     assert not reply["ok"] and reply["code"] == "invalid_params"
-    assert store.load_meta(exhibit_id)
+    assert exhibits.load_meta(exhibit_id)
 
 
 @pytest.mark.asyncio
 async def test_picture_returns_a_data_url_of_the_latest_version(root, channel, monkeypatch):
     exhibit_id = _save()
-    store.save_version("Sales", "<html><head></head><body>v2</body></html>", exhibit_id=exhibit_id)
+    exhibits.save_version("Sales", "<html><head></head><body>v2</body></html>", exhibit_id=exhibit_id)
     asked = []
 
     def fake_picture(exhibit, version, dark=False):
@@ -469,7 +490,7 @@ async def test_picture_refuses_bad_requests(root, channel, params, code):
 @pytest.mark.asyncio
 async def test_page_thumbnail_is_a_calm_copy_on_the_saved_data(root, channel):
     exhibit_id = _save()
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "count", "value": 41})
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "count", "value": 41})
     reply = await _call(channel, "exhibit.page", {
         "exhibit_id": exhibit_id, "view": "slides", "lib_base": LIB_BASE, "thumbnail": True})
     assert reply["ok"], reply
@@ -510,7 +531,7 @@ async def test_export_html_returns_a_standalone_file_as_base64(root, channel):
 @pytest.mark.asyncio
 async def test_export_html_of_one_item_and_of_an_older_version(root, channel):
     exhibit_id = _save("Findings", CHART_PAGE)
-    store.save_version("Findings", "<html><head></head><body>VERSION TWO</body></html>", exhibit_id=exhibit_id)
+    exhibits.save_version("Findings", "<html><head></head><body>VERSION TWO</body></html>", exhibit_id=exhibit_id)
     reply = await _call(channel, "exhibit.export", {
         "exhibit_id": exhibit_id, "format": "html", "version": 1, "item": "chart:sales", "item_name": "Sales"})
     assert reply["payload"]["file_name"] == "Findings - Sales.html"

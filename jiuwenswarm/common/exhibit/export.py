@@ -22,7 +22,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.exhibit import check, kit, store
+from jiuwenswarm.common.exhibit import check, exhibits, kit
 
 FORMATS = ("html", "pdf", "md", "md-zip")
 MAX_ITEM_NAME_CHARS = 80
@@ -45,7 +45,7 @@ _SUFFIX = {"html": ".html", "pdf": ".pdf", "md": ".md", "md-zip": ".zip"}
 class ExportError(Exception):
     """An export that can't be made, with the error code the caller reports.
 
-    Codes: invalid_params, no_browser, export_timeout and export_failed. A missing exhibit raises store.ExhibitError.
+    Codes: invalid_params, no_browser, export_timeout and export_failed. A missing exhibit raises exhibits.ExhibitError.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -482,7 +482,7 @@ def markdown(page: str, exhibit_id: str, images: str = "inline") -> tuple[str, d
     root = _md_tree(page)
     sheets = root.find_all(lambda n: "sheet" in n.classes())
     body = sheets[0] if sheets else (root.find_all(lambda n: n.tag == "body") or [root])[0]
-    writer = _MdWriter(page, store.read_data(exhibit_id), images)
+    writer = _MdWriter(page, exhibits.read_data(exhibit_id), images)
     parts = [p for p in writer.blocks(body) if p.strip()]
     return "\n\n".join(parts).strip() + "\n", writer.files
 
@@ -630,9 +630,9 @@ def export(exhibit_id: str, fmt: str, *, version: int | None = None, view: str |
             raise ExportError("invalid_params", "That isn't a chart or diagram on this page.")
     if view not in (None, "page", "slides", "document"):
         raise ExportError("invalid_params", "view must be page, slides or document")
-    meta = store.load_meta(exhibit_id)
-    page, number = store.exhibit_html(exhibit_id, version)
-    if fmt in ("md", "md-zip") and store.exhibit_kind(meta, number) != "document":
+    meta = exhibits.load_meta(exhibit_id)
+    page, number = exhibits.exhibit_html(exhibit_id, version)
+    if fmt in ("md", "md-zip") and exhibits.exhibit_kind(meta, number) != "document":
         raise ExportError("invalid_params", "Markdown is for document pages.")
     title = meta.get("title") or ""
     if item and item_name:
@@ -646,7 +646,7 @@ def export(exhibit_id: str, fmt: str, *, version: int | None = None, view: str |
         if fmt == "html":
             data = standalone.encode("utf-8")
         else:
-            mold = view if view in ("slides", "document") and not item and store.page_kind(page) == "" else None
+            mold = view if view in ("slides", "document") and not item and exhibits.page_kind(page) == "" else None
             data = pdf(standalone, mold)
             if mold == "slides":
                 stem += " (slides)"

@@ -23,8 +23,8 @@ from agent_gateway.extensions.sdk import (
     ApplicationPluginServices,
     FrontendContribution,
 )
-from jiuwenswarm.common.exhibit import export, kit, locate, picture, settings, store
-from jiuwenswarm.common.exhibit.store import ExhibitError
+from jiuwenswarm.common.exhibit import exhibits, export, kit, locate, picture, settings
+from jiuwenswarm.common.exhibit.exhibits import ExhibitError
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ def _exhibit_id(params: dict[str, Any]) -> str:
 
 
 def _view(value: Any) -> str:
-    if value not in store.VIEWS:
+    if value not in exhibits.VIEWS:
         raise _invalid("view must be page, slides or document")
     return value
 
@@ -132,11 +132,11 @@ def _kind_for_viewer(kind: str) -> str:
 
 
 def _effective_view(kind: str, requested: str) -> str:
-    return store.view_for_kind(kind) if kind in ("slides", "document") else requested
+    return exhibits.view_for_kind(kind) if kind in ("slides", "document") else requested
 
 
 def _meta_payload(meta: dict[str, Any]) -> dict[str, Any]:
-    kind = _kind_for_viewer(store.exhibit_kind(meta))
+    kind = _kind_for_viewer(exhibits.exhibit_kind(meta))
     versions = []
     for entry in meta.get("versions") or []:
         item: dict[str, Any] = {"version": entry["version"]}
@@ -147,13 +147,15 @@ def _meta_payload(meta: dict[str, Any]) -> dict[str, Any]:
         "exhibit_id": meta["id"],
         "title": meta.get("title", ""),
         "kind": kind,
-        "view": _effective_view(kind, store.exhibit_view(meta)),
+        "view": _effective_view(kind, exhibits.exhibit_view(meta)),
         "versions": versions,
         "latest": len(versions),
+        # The version the viewer opens: the one the user last picked, else the latest.
+        "selected": exhibits.selected_version(meta),
     }
 
 
-def _summary_payload(meta: dict[str, Any], ui: dict[str, Any]) -> dict[str, Any]:
+def _summary_payload(meta: dict[str, Any], pinned: bool) -> dict[str, Any]:
     """One exhibit as the gallery lists it."""
     versions = meta.get("versions") or []
     return {
@@ -161,11 +163,13 @@ def _summary_payload(meta: dict[str, Any], ui: dict[str, Any]) -> dict[str, Any]
         "title": meta.get("title", ""),
         "summary": meta.get("summary") or "",
         # freeform, slides, document or charts: the icon the gallery shows
-        "kind": store.display_kind(meta),
+        "kind": exhibits.display_kind(meta),
         "created_at": meta.get("created", ""),
         "updated_at": meta.get("updated") or meta.get("created", ""),
         "latest": len(versions),
-        "pinned": isinstance(ui.get("pinned_at"), str),
+        # The version the gallery pictures: the one the user last picked, else the latest.
+        "selected": exhibits.selected_version(meta),
+        "pinned": pinned,
     }
 
 
@@ -256,9 +260,9 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
             raise _invalid(f"query must be a string of at most {MAX_QUERY_CHARS} characters")
         offset = _count(params, "offset", 0, 0, 1_000_000)
         limit = _count(params, "limit", LIST_LIMIT_DEFAULT, 1, LIST_LIMIT_MAX)
-        entries = store.gallery_entries(query)
+        entries = exhibits.gallery_entries(query)
         return {
-            "exhibits": [_summary_payload(meta, ui) for meta, ui in entries[offset:offset + limit]],
+            "exhibits": [_summary_payload(meta, pinned) for meta, pinned in entries[offset:offset + limit]],
             "total": len(entries),
             "offset": offset,
         }
@@ -267,7 +271,7 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
     def _picture(params: dict[str, Any]) -> dict[str, Any]:
         exhibit_id = _exhibit_id(params)
         dark = _flag(params, "dark")
-        version = _version(params.get("version")) or len(store.load_meta(exhibit_id).get("versions") or [])
+        version = _version(params.get("version")) or exhibits.selected_version(exhibits.load_meta(exhibit_id))
         found = picture.gallery_picture(exhibit_id, version, dark)
         if found is None:  # no browser, or it failed: the gallery shows the live page instead
             return {"version": version, "image": None, "current": False}
@@ -321,7 +325,7 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         deleted, missing = [], []
         for exhibit_id in dict.fromkeys(ids):
             try:
-                store.delete_exhibit(exhibit_id)
+                exhibits.delete_exhibit(exhibit_id)
             except ExhibitError as exc:
                 if exc.error_code != "exhibit_not_found":
                     raise
@@ -332,17 +336,18 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
 
     @staticmethod
     def _get(params: dict[str, Any]) -> dict[str, Any]:
-        return _meta_payload(store.load_meta(_exhibit_id(params)))
+        return _meta_payload(exhibits.load_meta(_exhibit_id(params)))
 
     @staticmethod
     def _page(params: dict[str, Any]) -> dict[str, Any]:
         exhibit_id = _exhibit_id(params)
         version = _version(params.get("version"))
         origin = _lib_origin(params.get("lib_base"))
-        meta = store.load_meta(exhibit_id)
-        view = _view(params["view"]) if params.get("view") is not None else store.exhibit_view(meta)
-        page, number = store.exhibit_html(exhibit_id, version)
-        kind = _kind_for_viewer(store.exhibit_kind(meta, number))
+        meta = exhibits.load_meta(exhibit_id)
+        view = _view(params["view"]) if params.get("view") is not None else exhibits.exhibit_view(meta)
+        # No version: the one the user last picked (exhibits.selected_version).
+        page, number = exhibits.exhibit_html(exhibit_id, exhibits.selected_version(meta) if version is None else version)
+        kind = _kind_for_viewer(exhibits.exhibit_kind(meta, number))
         view = _effective_view(kind, view)
         lang = params.get("lang", "en")
         if not isinstance(lang, str) or len(lang) > 16:
@@ -363,7 +368,7 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
             "view": view,
             # The page draws its own buttons beside charts and diagrams: Edit data goes there, not in the header.
             "items": kit.has_items(page),
-            "exports": export.offered_formats(store.exhibit_kind(meta, number), view),
+            "exports": export.offered_formats(exhibits.exhibit_kind(meta, number), view),
         }
 
     @staticmethod
@@ -373,18 +378,18 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         if op not in DATA_OPS:
             raise _invalid("op must be get, set, delete, all or clear")
         key = params.get("key")
-        if op in _KEYED_OPS and (not isinstance(key, str) or not key or len(key) > store.MAX_KEY_CHARS):
-            raise _invalid(f"key must be a string of 1-{store.MAX_KEY_CHARS} characters")
+        if op in _KEYED_OPS and (not isinstance(key, str) or not key or len(key) > exhibits.MAX_KEY_CHARS):
+            raise _invalid(f"key must be a string of 1-{exhibits.MAX_KEY_CHARS} characters")
         if op == "get":
-            return {"value": store.read_data(exhibit_id).get(key)}
+            return {"value": exhibits.read_data(exhibit_id).get(key)}
         if op == "all":
-            return {"value": store.read_data(exhibit_id)}
+            return {"value": exhibits.read_data(exhibit_id)}
         request: dict[str, Any] = {"op": op}
         if op in _KEYED_OPS:
             request["key"] = key
         if op == "set":
             request["value"] = params.get("value")
-        store.apply_data_op(exhibit_id, request)
+        exhibits.apply_data_op(exhibit_id, request)
         return {}
 
     @staticmethod
@@ -393,8 +398,9 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         view = params.get("view")
         title = params.get("title")
         pinned = params.get("pinned")
-        if view is None and title is None and pinned is None:
-            raise _invalid("give a view, a title or pinned")
+        selected = _version(params.get("selected"))
+        if view is None and title is None and pinned is None and selected is None:
+            raise _invalid("give a view, a title, pinned or selected")
         if pinned is not None and not isinstance(pinned, bool):
             raise _invalid("pinned must be true or false")
         if view is not None:
@@ -402,13 +408,15 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         if title is not None and (not isinstance(title, str) or not title.strip()):
             raise _invalid("title must be a non-empty string")
         if view is not None:
-            store.set_view(exhibit_id, view)
+            exhibits.set_view(exhibit_id, view)
         if title is not None:
-            store.rename_exhibit(exhibit_id, title)
+            exhibits.rename_exhibit(exhibit_id, title)
         if pinned is not None:
-            store.set_pinned(exhibit_id, pinned)
-        meta = store.load_meta(exhibit_id)
-        return {**_meta_payload(meta), "pinned": store.is_pinned(exhibit_id)}
+            exhibits.set_pinned(exhibit_id, pinned)
+        if selected is not None:  # the version picked in the viewer: it opens there next time, and is pictured
+            exhibits.select_version(exhibit_id, selected)
+        meta = exhibits.load_meta(exhibit_id)
+        return {**_meta_payload(meta), "pinned": exhibits.is_pinned(exhibit_id)}
 
 
 async def register_extensions(registry: Any) -> list[ExhibitApplicationPlugin]:

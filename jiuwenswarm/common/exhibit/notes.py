@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from jiuwenswarm.common.exhibit.kit import DIAGRAM_BLOCK
-from jiuwenswarm.common.exhibit.store import EDITS_HINT
+from jiuwenswarm.common.exhibit.exhibits import EDITS_HINT
 
 CHECK_TEXT_LIMIT = 1500
 

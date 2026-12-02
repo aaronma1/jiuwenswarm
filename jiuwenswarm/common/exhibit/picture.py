@@ -1,10 +1,11 @@
-"""Gallery pictures: one picture of an exhibit's latest version, made in a headless browser and kept.
+"""Gallery pictures: one picture of an exhibit's selected version per colour scheme, made in a headless browser and kept.
 
 The plugin's gallery once showed every exhibit as a live page, each running its scripts, charts and diagrams: with
-a hundred exhibits, a hundred pages loaded at once. Now each version is pictured once, light and dark, at three times
-the size of a gallery card, and kept under `<data root>/cache/exhibits/pictures/<id>/`. A picture is made again when
-the exhibit's saved data changes (the page may show it) or the page kit does (it draws pages differently); until
-then the old one is shown and the new one is made in the background.
+a hundred exhibits, a hundred pages loaded at once. Now the selected version (exhibits.selected_version) is pictured
+once, light and dark, at three times the size of a gallery card, and kept with the exhibit in the store
+(store.update_exhibit_thumbnail): one picture per colour scheme, which an edit or picking another version replaces.
+A picture is made again when the exhibit's saved data changes (the page may show it) or the page kit does (it draws
+pages differently); until then the old one is shown and the new one is made in the background.
 
 Runs in the Gateway, inside the exhibit plugin's RPC worker threads. Standard library only: no openjiuwen imports.
 """
@@ -18,8 +19,10 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
-from jiuwenswarm.common.exhibit import check, kit, locate, store
+from jiuwenswarm.common.exhibit import check, exhibits, kit
+from jiuwenswarm.common.exhibit.store import store
 
 logger = logging.getLogger(__name__)
 
@@ -33,73 +36,53 @@ _queued: set[tuple[str, int, bool]] = set()
 _workers: list[threading.Thread] = []
 
 
-def picture_path(exhibit_id: str, version: int, dark: bool) -> Path:
-    """Where the picture of a version is kept for the current page kit."""
-    key = hashlib.sha1(kit.page_version().encode()).hexdigest()[:8]
-    return locate.pictures_root() / exhibit_id / f"v{version}-{'dark' if dark else 'light'}-{key}.png"
+def picture_build() -> str:
+    """The build a picture is made by: a picture is made again when the page kit (or the diagram look) changes."""
+    return hashlib.sha1(kit.page_version().encode()).hexdigest()[:8]
 
 
-def _fresh(path: Path, exhibit_id: str) -> bool:
-    """Whether a kept picture exists and is newer than the exhibit's saved data."""
-    try:
-        made = path.stat().st_mtime
-    except OSError:
+def _fresh(exhibit_id: str, picture: dict[str, Any] | None, version: int) -> bool:
+    """Whether a kept picture shows this version, made by this build after the exhibit's saved data last changed."""
+    if not picture or picture.get("version") != version or picture.get("build") != picture_build():
         return False
-    try:
-        return (store.exhibit_dir(exhibit_id) / "data.json").stat().st_mtime <= made
-    except OSError:
-        return True  # no saved data
-
-
-def _kept(path: Path) -> Path | None:
-    """The newest picture kept for this version and colour scheme, whatever kit or saved data it was made with."""
-    kept = []
-    for old in path.parent.glob(f"{path.name.rsplit('-', 1)[0]}-*.png"):
-        try:
-            kept.append((old.stat().st_mtime, old))
-        except OSError:
-            pass
-    return max(kept)[1] if kept else None
+    changed = store.data_changed(exhibit_id)
+    return changed is None or changed <= picture["made"]
 
 
 def gallery_picture(exhibit_id: str, version: int, dark: bool = False) -> tuple[bytes, bool] | None:
-    """The PNG of a version for the gallery, and whether it is up to date.
+    """The PNG of the exhibit's selected version for the gallery, and whether it is up to date.
 
-    An out-of-date picture is returned as it is and made again in the background, so the gallery isn't blank after
-    an update; with none kept, it is made now (this can take seconds).
+    A picture of this version that is out of date is returned as it is and made again in the background, so the
+    gallery isn't blank after an update; with none of this version kept (a new exhibit, an edit, another version
+    picked), it is made now (this can take seconds).
 
     Args:
         exhibit_id: The exhibit.
-        version: The version to picture.
+        version: The version to picture: only the selected one is pictured.
         dark: The dark colour scheme.
 
     Returns:
-        The picture and whether it is current, or None when it can't be made (no browser, or the browser failed).
+        The picture and whether it is current, or None when it isn't the selected version or can't be made (no
+        browser, or the browser failed).
 
     Raises:
         ExhibitError: The exhibit or the version doesn't exist.
     """
-    meta = store.load_meta(exhibit_id)
+    meta = exhibits.load_meta(exhibit_id)
     if not 1 <= version <= len(meta.get("versions") or []):
-        raise store.ExhibitError("version_not_found", f"Version {version} does not exist.")
-    path = picture_path(exhibit_id, version, dark)
-    if _fresh(path, exhibit_id):
-        return _read(path, True)
+        raise exhibits.ExhibitError("version_not_found", f"Version {version} does not exist.")
+    if version != exhibits.selected_version(meta):
+        return None
+    kept = store.load_exhibit_thumbnail(exhibit_id, dark)
+    if _fresh(exhibit_id, kept, version):
+        return kept["png"], True
     if check.find_browser() is None:
         return None
-    kept = _kept(path)
-    if kept is not None:
+    if kept is not None and kept.get("version") == version:
         _make_later(exhibit_id, version, dark)
-        return _read(kept, False)
+        return kept["png"], False
     made = _make(exhibit_id, version, dark)
-    return _read(made, True) if made else None
-
-
-def _read(path: Path, current: bool) -> tuple[bytes, bool] | None:
-    try:
-        return path.read_bytes(), current
-    except OSError:
-        return None
+    return (made["png"], True) if made else None
 
 
 def _make_later(exhibit_id: str, version: int, dark: bool) -> None:
@@ -127,16 +110,19 @@ def _worker() -> None:
                 _queued.discard(job)
 
 
-def _make(exhibit_id: str, version: int, dark: bool) -> Path | None:
-    """Picture a version in a headless browser and keep it; None when there is no browser or it failed."""
-    path = picture_path(exhibit_id, version, dark)
+def _make(exhibit_id: str, version: int, dark: bool) -> dict[str, Any] | None:
+    """Picture a version in a headless browser and keep it; None when there is no browser, it failed, or the version
+    is no longer the selected one."""
     browser = check.find_browser()
     if browser is None:
         return None
     with _slots:
-        if _fresh(path, exhibit_id):  # made while this waited
-            return path
-        page, _ = store.exhibit_html(exhibit_id, version)
+        kept = store.load_exhibit_thumbnail(exhibit_id, dark)
+        if _fresh(exhibit_id, kept, version):  # made while this waited
+            return kept
+        if version != exhibits.selected_version(exhibits.load_meta(exhibit_id)):
+            return None  # edited, or another version picked, while this waited: the picture is of that one now
+        page, _ = exhibits.exhibit_html(exhibit_id, version)
         html = check.file_page(kit.inject_bridge(page, thumbnail=True, snapshot=True, exhibit_id=exhibit_id,
                                                  lib_base=check.FILE_LIB_BASE))
         with tempfile.TemporaryDirectory(prefix="exhibit-picture-", ignore_cleanup_errors=True) as work:
@@ -159,10 +145,7 @@ def _make(exhibit_id: str, version: int, dark: bool) -> Path | None:
         if not data.startswith(b"\x89PNG"):
             return None
         try:
-            store.atomic_write_bytes(path, data)
-        except OSError:
+            store.update_exhibit_thumbnail(exhibit_id, version, dark, picture_build(), data)
+        except (OSError, exhibits.ExhibitError):
             return None
-        for old in path.parent.glob(f"v{version}-{'dark' if dark else 'light'}-*.png"):
-            if old != path:  # only once the new one is in place: the old one may be on show until then
-                old.unlink(missing_ok=True)
-        return path
+        return store.load_exhibit_thumbnail(exhibit_id, dark)

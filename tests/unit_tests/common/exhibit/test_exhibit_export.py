@@ -14,8 +14,8 @@ from urllib.request import url2pathname
 
 import pytest
 
-from jiuwenswarm.common.exhibit import check, export, kit, locate, store
-from jiuwenswarm.common.exhibit.store import ExhibitError
+from jiuwenswarm.common.exhibit import check, exhibits, export, kit, locate
+from jiuwenswarm.common.exhibit.exhibits import ExhibitError
 
 LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 PDF = b"%PDF-1.4\nfake\n%%EOF\n"
@@ -32,12 +32,11 @@ CHART_PAGE = (
 def _root(tmp_path, monkeypatch) -> Path:
     folder = tmp_path / "exhibits"
     monkeypatch.setattr(locate, "exhibits_root", lambda: folder)
-    monkeypatch.setattr(locate, "pictures_root", lambda: tmp_path / "pictures")
     return folder
 
 
 def _save(html: str = "<h2>A</h2><p>x</p>", title: str = "Report") -> str:
-    return store.save_version(title, html)[0]["id"]
+    return exhibits.save_version(title, html)[0]["id"]
 
 
 def _preset(name: str, title: str = "Preset") -> str:
@@ -79,7 +78,7 @@ def _browser(monkeypatch) -> FakeBrowser:
 
 def test_a_standalone_page_carries_what_it_needs_and_names_no_library_url(root):
     exhibit_id = _save(CHART_PAGE, "Findings")
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "count", "value": 41})
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "count", "value": 41})
     result = export.export(exhibit_id, "html")
     page = result.data.decode("utf-8")
     assert (result.file_name, result.mime_type) == ("Findings.html", "text/html; charset=utf-8")
@@ -182,7 +181,7 @@ def test_meeting_notes_actions_are_ticked_from_the_saved_data(root):
         "<p>Costs $5 * 2 [not a link].</p></article></body></html>"
     )
     exhibit_id = _save(page, "Notes")
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "done", "value": ["a1"]})
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "done", "value": ["a1"]})
     text = export.export(exhibit_id, "md").data.decode("utf-8")
     assert "- [x] Publish (Ana)\n- [ ] Book (Ben)" in text
     assert r"Costs $5 \* 2 \[not a link\]." in text
@@ -320,7 +319,7 @@ def test_bad_parameters_are_refused_and_a_missing_exhibit_is_reported(root):
 
 def test_an_older_version_is_exported_when_asked_for(root):
     exhibit_id = _save("<p>first</p>")
-    store.save_version("Report", "<p>second</p>", exhibit_id=exhibit_id)
+    exhibits.save_version("Report", "<p>second</p>", exhibit_id=exhibit_id)
     assert b"first" in export.export(exhibit_id, "html", version=1).data
     assert b"second" in export.export(exhibit_id, "html").data
 

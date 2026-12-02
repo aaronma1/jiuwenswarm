@@ -10,8 +10,8 @@ from urllib.request import url2pathname
 
 import pytest
 
-from jiuwenswarm.common.exhibit import check, locate, picture, store
-from jiuwenswarm.common.exhibit.store import ExhibitError
+from jiuwenswarm.common.exhibit import check, exhibits, locate, picture
+from jiuwenswarm.common.exhibit.exhibits import ExhibitError
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
 
@@ -20,7 +20,6 @@ PNG = b"\x89PNG\r\n\x1a\nfake"
 def _root(tmp_path, monkeypatch) -> Path:
     folder = tmp_path / "exhibits"
     monkeypatch.setattr(locate, "exhibits_root", lambda: folder)
-    monkeypatch.setattr(locate, "pictures_root", lambda: tmp_path / "pictures")
     return folder
 
 
@@ -48,23 +47,27 @@ def _browser(monkeypatch) -> FakeBrowser:
 
 
 def _save(html: str = "<h2>A</h2><p>x</p>") -> str:
-    return store.save_version("Pictured", html)[0]["id"]
+    return exhibits.save_version("Pictured", html)[0]["id"]
 
 
-def test_a_picture_is_made_once_and_kept(root, browser):
+def _kept(root: Path, exhibit_id: str) -> list[str]:
+    """The pictures kept in the exhibit's folder."""
+    return sorted(p.name for p in (root / exhibit_id).glob("picture-*.png"))
+
+
+def test_a_picture_is_made_once_and_kept_with_the_exhibit(root, browser):
     exhibit_id = _save()
     assert picture.gallery_picture(exhibit_id, 1) == (PNG, True)
     assert picture.gallery_picture(exhibit_id, 1) == (PNG, True)
     assert len(browser.commands) == 1
     command = browser.commands[0]
     assert "--window-size=1080,648" in command and "--force-dark-mode" not in command
-    path = picture.picture_path(exhibit_id, 1, False)
-    assert path.is_file() and path.parent == locate.pictures_root() / exhibit_id
+    assert _kept(root, exhibit_id) == [f"picture-v1-light-{picture.picture_build()}.png"]
 
 
 def test_the_page_is_pictured_calm_on_its_saved_data_without_network(root, browser):
     exhibit_id = _save()
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "count", "value": 41})
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "count", "value": 41})
     picture.gallery_picture(exhibit_id, 1)
     page = browser.pages[0]
     assert '<meta charset="utf-8">' in page and "Content-Security-Policy" in page
@@ -76,17 +79,16 @@ def test_dark_pictures_are_kept_apart(root, browser):
     exhibit_id = _save()
     picture.gallery_picture(exhibit_id, 1, dark=True)
     assert "--force-dark-mode" in browser.commands[0]
-    assert picture.picture_path(exhibit_id, 1, True).is_file()
-    assert not picture.picture_path(exhibit_id, 1, False).exists()
+    assert _kept(root, exhibit_id) == [f"picture-v1-dark-{picture.picture_build()}.png"]
 
 
 def test_a_picture_older_than_the_saved_data_is_shown_and_made_again(root, browser, monkeypatch):
     exhibit_id = _save()
     picture.gallery_picture(exhibit_id, 1)
-    path = picture.picture_path(exhibit_id, 1, False)
+    path = root / exhibit_id / _kept(root, exhibit_id)[0]
     old = time.time() - 60
     os.utime(path, (old, old))
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "k", "value": 1})
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "k", "value": 1})
     later = []
     monkeypatch.setattr(picture, "_make_later", lambda *job: later.append(job))
     assert picture.gallery_picture(exhibit_id, 1) == (PNG, False)
@@ -95,8 +97,7 @@ def test_a_picture_older_than_the_saved_data_is_shown_and_made_again(root, brows
 
 def test_a_picture_from_an_older_page_kit_is_shown_until_the_new_one_is_made(root, browser, monkeypatch):
     exhibit_id = _save()
-    stale = picture.picture_path(exhibit_id, 1, False).with_name("v1-light-00000000.png")
-    stale.parent.mkdir(parents=True)
+    stale = root / exhibit_id / "picture-v1-light-00000000.png"
     stale.write_bytes(b"\x89PNGold")
     later = []
     monkeypatch.setattr(picture, "_make_later", lambda *job: later.append(job))
@@ -107,6 +108,19 @@ def test_a_picture_from_an_older_page_kit_is_shown_until_the_new_one_is_made(roo
     assert picture.gallery_picture(exhibit_id, 1) == (PNG, True)
 
 
+def test_only_the_selected_version_is_pictured_and_a_new_one_replaces_the_old(root, browser):
+    exhibit_id = _save()
+    picture.gallery_picture(exhibit_id, 1)
+    exhibits.save_version(None, "<h2>B</h2><p>y</p>", exhibit_id=exhibit_id)  # selects version 2
+    assert picture.gallery_picture(exhibit_id, 1) is None  # not the selected one: nothing is made
+    assert len(browser.commands) == 1
+    assert picture.gallery_picture(exhibit_id, 2) == (PNG, True)  # a picture of another version isn't shown
+    assert _kept(root, exhibit_id) == [f"picture-v2-light-{picture.picture_build()}.png"]
+    exhibits.select_version(exhibit_id, 1)  # picked in the viewer
+    assert picture.gallery_picture(exhibit_id, 1) == (PNG, True)
+    assert _kept(root, exhibit_id) == [f"picture-v1-light-{picture.picture_build()}.png"]
+
+
 def test_no_browser_or_a_failed_browser_gives_no_picture(root, monkeypatch):
     exhibit_id = _save()
     monkeypatch.setattr(check, "find_browser", lambda: None)
@@ -114,7 +128,7 @@ def test_no_browser_or_a_failed_browser_gives_no_picture(root, monkeypatch):
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(picture.subprocess, "run", FakeBrowser(b"<html>not a picture"))
     assert picture.gallery_picture(exhibit_id, 1) is None
-    assert not picture.picture_path(exhibit_id, 1, False).exists()
+    assert _kept(root, exhibit_id) == []
 
 
 def test_unknown_exhibits_and_versions_are_refused(root, browser):

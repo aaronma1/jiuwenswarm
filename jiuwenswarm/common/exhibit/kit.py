@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.exhibit import store
+from jiuwenswarm.common.exhibit import exhibits
 
 RESOURCES_DIR = Path(__file__).resolve().parents[2] / "resources" / "exhibit"
 KIT_DIR = RESOURCES_DIR / "kit"
@@ -248,7 +248,7 @@ _DRAWING_RE = re.compile(r"""<svg\b|<canvas\b|createElement(?:NS)?\(\s*(?:[^,)]*
 
 def has_items(page: str) -> bool:
     """Whether a page gets the viewer's item rail: freeform pages with charts, diagrams, text items or drawings."""
-    return store.page_kind(page) == "" and (uses_chart_kit(page) or uses_diagram_kit(page)
+    return exhibits.page_kind(page) == "" and (uses_chart_kit(page) or uses_diagram_kit(page)
                                             or bool(_TEXT_ITEM_RE.search(page)) or bool(_DRAWING_RE.search(page)))
 
 
@@ -258,7 +258,7 @@ def has_items(page: str) -> bool:
 def _preset_scripts(page: str, thumbnail: bool) -> str:
     """What the host adds to a page: slide navigation or document pages for a preset, and the chart kit when the
     page calls exhibit.chart(. Goes after the bridge, which defines window.exhibit."""
-    kind = store.page_kind(page)
+    kind = exhibits.page_kind(page)
     scripts = _base_font_style() + (_chart_kit_script() if uses_chart_kit(page) or kind == "charts" else "")
     if uses_page_parts(page):
         scripts += _parts_style()
@@ -325,7 +325,7 @@ def _standalone_bridge(exhibit_id: str) -> str:
     Used by the page check, where saving through the viewer would fail and be reported as an error the agent then
     "fixes" on a working page.
     """
-    data = json.dumps(store.read_data(exhibit_id), ensure_ascii=False)
+    data = json.dumps(exhibits.saved_data_or_empty(exhibit_id), ensure_ascii=False)
     data = data.replace("<", _ESC_LT).replace("\N{LINE SEPARATOR}", _ESC_LS).replace("\N{PARAGRAPH SEPARATOR}", _ESC_PS)
     return _script("standalone-bridge.js").replace("__DATA__", data)
 
@@ -360,7 +360,7 @@ def library_scripts(page: str) -> str:
         The script tags, or an empty string when the page needs no library.
     """
     needed = {name for name, uses in _INLINE_LIBS.items() if uses(page)}
-    if store.page_kind(page) == "charts":
+    if exhibits.page_kind(page) == "charts":
         needed.add("echarts")
     return "".join(f'<script data-exhibit-lib="{name}">{_inline_library(name)}</script>' for name in sorted(needed))
 
@@ -450,6 +450,6 @@ def prepare_page(page: str, view: str = "page", *, check: bool = False, outline:
     Returns:
         The HTML to show or to open in a browser.
     """
-    if view in ("slides", "document") and not check and store.page_kind(page) == "":
+    if view in ("slides", "document") and not check and exhibits.page_kind(page) == "":
         page = insert_in_head(page, mold_scripts(view, view=True))
     return inject_bridge(page, check=check, exhibit_id=exhibit_id, outline=outline, lib_base=lib_base, lang=lang)

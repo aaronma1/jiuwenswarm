@@ -12,7 +12,7 @@ from urllib.request import url2pathname
 
 import pytest
 
-from jiuwenswarm.common.exhibit import check, kit, locate, notes, settings, store
+from jiuwenswarm.common.exhibit import check, exhibits, kit, locate, notes, settings
 
 LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 
@@ -26,7 +26,7 @@ def _root(tmp_path, monkeypatch) -> Path:
 
 
 def _save(html: str = "<h2>A</h2><p>x</p>", title: str = "T") -> tuple[str, int]:
-    meta, version = store.save_version(title, html)
+    meta, version = exhibits.save_version(title, html)
     return meta["id"], version
 
 
@@ -152,11 +152,11 @@ def test_nothing_is_fetched_when_the_libraries_are_there_or_apt_is_missing(monke
 
 def test_the_page_is_opened_from_a_temporary_file_with_file_urls_for_its_libraries(root, monkeypatch):
     exhibit_id, version = _save('<div id="c"></div><script>exhibit.chart("#c", {type: "line"})</script>')
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "streak", "value": 5})
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "streak", "value": 5})
     fake = FakeBrowser(_script("exhibit-check", {"errors": [], "text": "Hello"}))
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(check.subprocess, "run", fake)
-    report = check.render_check(exhibit_id, version)
+    report = check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0])
     assert report == {"errors": [], "text": "Hello"}
     command = fake.commands[0]
     assert command[0] == "/usr/bin/chrome"
@@ -171,7 +171,7 @@ def test_the_page_is_opened_from_a_temporary_file_with_file_urls_for_its_librari
     assert 'content="' + kit.page_csp("file:") + '"' in page  # the page keeps the policy it has in the viewer
     assert page.index('<meta charset="utf-8">') < page.index("window.__exhibitLibBase")
     assert 'id = "exhibit-check"' in page and 'const values = {"streak": 5' in page  # a copy of the saved data
-    assert store.read_data(exhibit_id) == {"streak": 5}
+    assert exhibits.read_data(exhibit_id) == {"streak": 5}
     assert not Path(url2pathname(urlparse(command[-1]).path)).exists()  # the temporary folder is gone
 
 
@@ -179,25 +179,25 @@ def test_a_page_with_no_report_is_not_a_failure(root, monkeypatch):
     exhibit_id, version = _save()
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(check.subprocess, "run", FakeBrowser("<html>no report</html>"))
-    assert check.render_check(exhibit_id, version) is None
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None
     monkeypatch.setattr(check.subprocess, "run", FakeBrowser(_script("exhibit-check", [1])))
-    assert check.render_check(exhibit_id, version) is None  # not an object
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None  # not an object
     monkeypatch.setattr(check.subprocess, "run", FakeBrowser('<script id="exhibit-check">{not json</script>'))
-    assert check.render_check(exhibit_id, version) is None
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None
     monkeypatch.setattr(check.subprocess, "run", FakeBrowser(raises=OSError("no browser here")))
-    assert check.render_check(exhibit_id, version) is None
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None
     monkeypatch.setattr(check.subprocess, "run", FakeBrowser(raises=check.subprocess.TimeoutExpired("x", 1)))
-    assert check.render_check(exhibit_id, version) is None
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None
 
 
 def test_the_check_is_skipped_when_switched_off_or_when_there_is_no_browser(root, monkeypatch):
     exhibit_id, version = _save()
     monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: pytest.fail("started a browser"))
     monkeypatch.setattr(check, "find_browser", lambda: None)
-    assert check.render_check(exhibit_id, version) is None
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(settings, "exhibit_render_check_enabled", lambda: False)
-    assert check.render_check(exhibit_id, version) is None
+    assert check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0]) is None
     assert check.outline(exhibit_id, version, "freeform") is None
 
 
@@ -207,7 +207,7 @@ def test_the_check_is_skipped_when_switched_off_or_when_there_is_no_browser(root
 def test_read_uses_a_kept_outline_and_never_lays_out_twice(root, monkeypatch):
     exhibit_id, version = _save()
     monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: pytest.fail("laid out again"))
-    path = root / exhibit_id / "outline-v1.json"
+    path = root / exhibit_id / "versions" / "1" / "outline.json"
     path.write_text(json.dumps({"build": "old", "outline": {"slides": [{"slide": 1, "title": "A"}]}}), encoding="utf-8")
     kept = check.outline(exhibit_id, version, "freeform", kept_any=True)  # an earlier build's, taken as it is
     assert kept == {"slides": [{"slide": 1, "title": "A"}]}
@@ -243,7 +243,7 @@ def test_a_version_is_laid_out_once_per_view_and_kept(root, monkeypatch):
     assert len(fake.commands) == 2  # a freeform page is laid out in both views
     assert all("--virtual-time-budget=8000" in command for command in fake.commands)
     assert all('id = "exhibit-outline"' in page and 'const values = ' in page for page in fake.pages)
-    kept = json.loads((root / exhibit_id / "outline-v1.json").read_text(encoding="utf-8"))
+    kept = json.loads((root / exhibit_id / "versions" / "1" / "outline.json").read_text(encoding="utf-8"))
     assert kept == {"build": kit.page_version(), "outline": expected}
     assert check.outline(exhibit_id, version, "freeform") == expected  # kept: no third run
     assert len(fake.commands) == 2
@@ -325,16 +325,16 @@ def _browser(root, monkeypatch):
     if path is None:
         pytest.skip("needs Edge, Chrome or Chromium")
     exhibit_id, version = _save("<h1>Probe</h1>", "Probe")
-    report = check.render_check(exhibit_id, version)
+    report = check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0])
     if report is None:
         pytest.skip("the browser found can't print a page here")
-    store.delete_exhibit(exhibit_id)
+    exhibits.delete_exhibit(exhibit_id)
     return path
 
 
 def _checked(html: str, title: str = "Page") -> tuple[str, int, dict | None]:
     exhibit_id, version = _save(html, title)
-    return exhibit_id, version, check.render_check(exhibit_id, version)
+    return exhibit_id, version, check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0])
 
 
 def test_a_clean_page_is_read_back_as_the_user_sees_it(browser):
@@ -389,11 +389,11 @@ def test_pages_can_save_and_read_their_data_in_the_check_without_touching_the_re
             ' const t = await exhibit.get("ticks"); const old = await exhibit.get("streak");'
             ' document.getElementById("out").textContent = "ticks " + t + ", streak " + old; })();</script>')
     exhibit_id, version = _save(page, "Saves")
-    store.apply_data_op(exhibit_id, {"op": "set", "key": "streak", "value": 5})
-    report = check.render_check(exhibit_id, version)
+    exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "streak", "value": 5})
+    report = check.render_check(exhibit_id, exhibits.exhibit_html(exhibit_id, version)[0])
     assert notes.page_text(report) == "ticks 2, streak 5"
     assert report["errors"] == []
-    assert store.read_data(exhibit_id) == {"streak": 5}  # the check saved nothing for real
+    assert exhibits.read_data(exhibit_id) == {"streak": 5}  # the check saved nothing for real
 
 
 def test_page_rules_are_found_in_a_real_page(browser):
@@ -471,7 +471,7 @@ def test_show_and_read_say_what_is_on_each_slide_and_page(browser):
     assert len(pages) >= 2
     assert "diagram: Approval flow" in pages[0]["has"]
     assert any(p.get("continues") == "Detail" for p in pages[1:]), pages
-    kept = store.exhibit_dir(exhibit_id) / "outline-v1.json"
+    kept = locate.exhibits_root() / exhibit_id / "versions" / "1" / "outline.json"
     assert json.loads(kept.read_text(encoding="utf-8"))["outline"] == outline
 
 
@@ -514,6 +514,6 @@ def test_show_through_the_tool_checks_the_page_in_the_browser(browser):
     assert "Diagram 1 couldn't be drawn. Mermaid says: Parse error" in broken["note"]
     rule = run(action="show", title="Rule", html="<h2>🧠 Semantic</h2><p>Text.</p>")
     assert (rule["success"], rule["error_code"]) == (False, "page_rules")
-    assert [m["title"] for m in store.list_exhibits()] == ["Broken", "Clean"]  # the refused page was never saved
+    assert [m["title"] for m in exhibits.list_exhibits()] == ["Broken", "Clean"]  # the refused page was never saved
     read = run(action="read", exhibit_id=clean["exhibit_id"])
     assert read["slides"] == clean["slides"] and read["pages"] == clean["pages"]  # kept next to the version
