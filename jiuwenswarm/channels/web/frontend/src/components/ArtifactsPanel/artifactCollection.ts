@@ -10,8 +10,6 @@ export interface ArtifactItem {
   downloadToken?: string;
   path?: string;
   source: 'message';
-  /** Set on items that are built-in exhibits (mimeType is the exhibit marker); rendered by ExhibitViewer. */
-  exhibit?: { exhibitId: string; version?: number; view?: 'page' | 'slides' | 'document' };
   sourceMember?: string;
   timestamp?: number;
 }

@@ -228,7 +228,7 @@ Invariants:
 | `ExhibitTool` | New | Actions `show`, `preset`, `list`, `read`, `delete`. The plugin's `open` and `gallery` now return a card or point to the sidebar page; `stop` is removed. Declared directly visible so `tool_search` doesn't hide it |
 | `ExhibitFormatRail(ConfirmInterruptRail)` | New | `resolve_interrupt`: asks the format for a new exhibit and confirms deletes. "None of the above" rejects the call and tells the model to answer in chat |
 | `ExhibitApplicationPlugin(ApplicationPluginExtension)` | New | `bind_web_channel` registers the RPCs; `frontend_contributions` returns `nav_key="app:exhibits"`, `render_mode="bundled"`; `frontend_asset_root` points at `resources/exhibit`; `is_enabled` reads `exhibit.enabled` |
-| Frontend `ExhibitCard`, `ExhibitViewer`, `ExhibitGalleryPage`, `exhibitBridge.ts` | New | The card renders in `ToolGroupDisplay` for `result.exhibit` (next to `mcpApp`); the viewer is shared by the right-hand panel and the sidebar page |
+| Frontend `ExhibitCard`, `ExhibitViewer`, `ExhibitGalleryPage`, `exhibitBridge.ts` | New | The card renders in `ToolGroupDisplay` for `result.exhibit` (next to `mcpApp`); the viewer is shared by the right-hand panel's exhibit tab and the sidebar page |
 
 The tool is wired into each harness the way existing tools are: claw/work through `_get_tool_cards_sync` in `interface_deep.py`; code through `_TOOL_BUILD_NAMES` and `resources/config.yaml`; team through `agents/swarm/providers/tools.py`. It also declares `BUILTIN_TOOL_SPECS` for the tool discovery catalog and its permission scope.
 
@@ -250,13 +250,14 @@ Gateway RPCs (WebSocket, called with `webRequest`):
 
 | Method | Input | Success | Failure |
 | --- | --- | --- | --- |
-| `exhibit.list` | `{query?}` | Exhibit summaries | — |
+| `exhibit.list` | `{query?, offset?, limit?}` (limit 1–500, default 100) | `{exhibits, total, offset}`: id, title, summary, kind, created/updated, latest version, pinned; pinned first (earliest pinned at the top), then newest first | Invalid arguments |
 | `exhibit.get` | `{exhibit_id}` | Metadata and version list | `exhibit_not_found` |
-| `exhibit.page` | `{exhibit_id, version?, view}` | Page HTML with kit references added | `exhibit_not_found` |
+| `exhibit.page` | `{exhibit_id, version?, view, lib_base, thumbnail?, lang?}` | Page HTML with kit references added, `items` (the page draws its own item buttons) and `exports` (the formats the Export menu offers in this view); `lang` labels the item buttons; `thumbnail: true` gives the gallery's live preview (a calm copy of the page view on a copy of the saved data, keeping nothing it writes) | `exhibit_not_found` |
+| `exhibit.picture` | `{exhibit_id, version?, dark?}` | `{version, image, current}`: the gallery picture as a PNG data URL, `image: null` when none can be made (no browser), `current: false` for an older picture shown while a new one is made | `exhibit_not_found`, `version_not_found` |
 | `exhibit.data` | `{exhibit_id, op: get|set|remove|all|clear, key?, value?}` | Result value | `data_too_large` (1 MB per exhibit) |
 | `exhibit.update` | `{exhibit_id, title?, view?, pinned?}` | New metadata | Invalid arguments |
-| `exhibit.delete` | `{exhibit_ids}` | Deleted IDs | Lists any that don't exist |
-| `exhibit.export` | `{exhibit_id, version?, format, item?}` | File name and content (chunking or a download link for large files, decided during implementation) | `no_browser` |
+| `exhibit.delete` | `{exhibit_ids}` (1–100) | `{deleted, missing}` | Invalid arguments |
+| `exhibit.export` | `{exhibit_id, version?, format: html|pdf|md|md-zip, view?, item?, item_name?}` | `{file_name, mime_type, content_base64}`, up to 32 MiB (the download-token route proxies to the AgentServer, which doesn't have the gateway's file). PNG is drawn by the page itself (`exhibit-snapshot`) | `invalid_params`, `exhibit_not_found`, `no_browser` (the viewer falls back to the page's print dialog), `export_timeout`, `export_failed` |
 
 postMessage between page and shell: the page's `window.exhibit.get/set/remove/all/clear` sends `{type: "exhibit:data", id, op, key, value}`. The shell only accepts messages whose `event.source === iframe.contentWindow`, calls `exhibit.data`, and replies with `{type: "exhibit:data:result", id, ok, value | error}`. The shell also sends the page the theme (light/dark) and the language.
 
@@ -271,9 +272,9 @@ postMessage between page and shell: the page's `window.exhibit.get/set/remove/al
 | --- | --- | --- |
 | Page versions | `exhibits/<id>/v<n>.html` | Tool (AgentServer) |
 | Title, version list, source session, first view | `exhibits/<id>/meta.json` | Tool; renames by the gateway |
-| UI state (pinned, last view, current page) | `exhibits/<id>/ui.json` (new, split out of meta) | Gateway |
+| UI state (pin time, last view) | `exhibits/<id>/ui.json` (meta.json keeps the view the exhibit was made with) | Gateway |
 | User's saved data | `exhibits/<id>/data.json` | Gateway; the tool only reads |
-| Gallery thumbnails | `<data root>/cache/exhibits/`, rebuildable | Gateway |
+| Gallery pictures | `<data root>/cache/exhibits/pictures/<id>/v<n>-<light|dark>-<kit hash>.png`, rebuildable; removed with the exhibit | Gateway |
 
 UI state is split into `ui.json` so the two processes mostly write different files.
 
@@ -396,6 +397,9 @@ Phase 1 can be tested before the frontend exists: the tool still returns its tex
 | --- | --- | --- | --- | --- |
 | 2026-12-02 | — | First draft | Awaiting review | Created |
 | 2026-12-02 | aaron (author) | Phases 1–2 scope and defaults | Phases 1–2 implemented first; on by default; no special handling for the old plugin | Revised D-03 (workspace root), D-05 (ask_user-kind interrupt, `allow_other`, `internal_readonly` scope), D-06 (vendored libraries), Q-1, Q-2, Q-4 |
+| 2026-12-02 | aaron (author) | Phase 3a: Exhibits sidebar page | Implemented | Gallery pictures travel as PNG data URLs over the `exhibit.picture` RPC (no new HTTP route, same auth as the other RPCs); the gallery asks for at most 4 at a time, nearest the middle of a window 1.5× the visible height. Without a browser it shows a live preview from `exhibit.page` with `thumbnail: true`. The last view moved from meta.json to ui.json. An exhibit opens inside the page (Back returns to the list); opening it in the chat's right panel from the gallery is not offered. Revised 5.3 and 5.5 |
+| 2026-12-02 | aaron (author) | Phases 3b–3c: export and viewer tools | Implemented | Export as base64 over `exhibit.export` (see 5.3). The viewer gained Export (current view's formats only, as the plugin), Edit data panel, item buttons (labels in the UI language), Quote, mention and copy reference, slide/page thumbnails, a go-to box, more slide keys, a kept place per view, inline rename and delete. Integration beyond the plugin: Quote and mention put the text into the chat's message box (a new `chat-input-append` event on `InputArea`), or start a new chat from the Exhibits page; the frame's `color-scheme` follows the app theme |
+| 2026-12-02 | aaron (author) | Where the right-hand viewer lives | Own tab, not the artifacts tab | Exhibits are not files, so the viewer moved out of the artifacts panel into a closable `exhibit` tab of the right-hand panel (single-agent and team), like the app-market preview tab. The open exhibit is kept per conversation in sessionStorage (`features/exhibits/exhibitPanel.ts`). The artifacts panel code is back to `develop`, except the existing fix that counts a preview-registry item so session assets open. The Exhibits page now reads the list again when a tool result reports an exhibit, when the window regains focus, and every 5 s, so new exhibits appear without leaving the page |
 
 ## 11. References and hand-over
 

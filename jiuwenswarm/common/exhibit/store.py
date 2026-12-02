@@ -314,8 +314,13 @@ def view_for_kind(kind: str) -> str:
 
 
 def exhibit_view(meta: dict[str, Any]) -> str:
-    """The view an exhibit opens in ("page", "slides" or "document"): the last one it was shown in."""
-    view = meta.get("view")
+    """The view an exhibit opens in ("page", "slides" or "document"): the last one it was shown in.
+
+    The viewer's last view is kept in ui.json; meta.json's view is the one the exhibit was made with.
+    """
+    view = read_ui(meta["id"]).get("view") if isinstance(meta.get("id"), str) else None
+    if view not in VIEWS:
+        view = meta.get("view")
     return view if view in VIEWS else "page"
 
 
@@ -353,6 +358,36 @@ def display_kind(meta: dict[str, Any], version: int | None = None) -> str:
     return {"slides": "slides", "document": "document"}.get(exhibit_view(meta), "freeform")
 
 
+# ---------------------------------------------------------------- UI state (ui.json)
+# What the viewer and the gallery remember about an exhibit: the last view and when it was pinned. Kept apart from
+# meta.json, which the tool writes, so the AgentServer and the Gateway mostly write different files.
+
+UI_FILE = "ui.json"
+
+
+def read_ui(exhibit_id: Any) -> dict[str, Any]:
+    """An exhibit's UI state, or an empty dict when it has none or the id is malformed."""
+    if not isinstance(exhibit_id, str) or not locate.EXHIBIT_ID_RE.match(exhibit_id):
+        return {}
+    state = locate.load_json(locate.exhibits_root() / exhibit_id / UI_FILE)
+    return state if isinstance(state, dict) else {}
+
+
+def _update_ui(exhibit_id: Any, changes: dict[str, Any]) -> dict[str, Any]:
+    """Apply changes to an exhibit's ui.json (a None value removes the key); returns the new state.
+
+    Raises:
+        ExhibitError: The exhibit doesn't exist.
+    """
+    with exhibit_lock(exhibit_id):
+        meta = load_meta(exhibit_id)
+        state = read_ui(meta["id"])
+        updated = {k: v for k, v in {**state, **changes}.items() if v is not None}
+        if updated != state:
+            atomic_write(exhibit_dir(meta["id"]) / UI_FILE, json.dumps(updated))
+        return updated
+
+
 def set_view(exhibit_id: Any, view: Any) -> str:
     """Remember the view an exhibit opens in.
 
@@ -361,12 +396,29 @@ def set_view(exhibit_id: Any, view: Any) -> str:
     """
     if view not in VIEWS:
         raise ExhibitError("invalid_view", "view must be page, slides or document.")
-    with exhibit_lock(exhibit_id):
-        meta = load_meta(exhibit_id)
-        if meta.get("view") != view:
-            meta["view"] = view
-            _write_meta(meta)
+    _update_ui(exhibit_id, {"view": view})
     return view
+
+
+def is_pinned(exhibit_id: Any) -> bool:
+    """Whether the exhibit is pinned to the top of the gallery."""
+    return isinstance(read_ui(exhibit_id).get("pinned_at"), str)
+
+
+def set_pinned(exhibit_id: Any, pinned: bool) -> bool:
+    """Pin an exhibit to the top of the gallery, or unpin it. Pinning again keeps its first pin time.
+
+    Raises:
+        ExhibitError: The exhibit doesn't exist.
+    """
+    if pinned:
+        if is_pinned(exhibit_id):
+            load_meta(exhibit_id)
+            return True
+        _update_ui(exhibit_id, {"pinned_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")})
+    else:
+        _update_ui(exhibit_id, {"pinned_at": None})
+    return pinned
 
 
 # ---------------------------------------------------------------- versions
@@ -529,6 +581,22 @@ def list_exhibits() -> list[dict[str, Any]]:
                 exhibits.append(meta)
     exhibits.sort(key=lambda m: m.get("created", ""), reverse=True)
     return exhibits
+
+
+def gallery_entries(query: str | None = None) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Every exhibit's meta and UI state in gallery order, optionally only those whose title or summary match.
+
+    Pinned exhibits come first, earliest pinned at the top; the rest follow, newest first. A query matches a
+    case-insensitive substring of the title or the summary.
+    """
+    needle = query.casefold().strip() if query else ""
+    entries = []
+    for meta in list_exhibits():
+        if needle and needle not in f"{meta.get('title', '')} {meta.get('summary') or ''}".casefold():
+            continue
+        entries.append((meta, read_ui(meta.get("id"))))
+    pinned = sorted((e for e in entries if isinstance(e[1].get("pinned_at"), str)), key=lambda e: e[1]["pinned_at"])
+    return pinned + [e for e in entries if not isinstance(e[1].get("pinned_at"), str)]
 
 
 def _snippet(text: str, at: int, width: int = 160) -> str:
@@ -698,3 +766,4 @@ def delete_exhibit(exhibit_id: str) -> None:
         except FileNotFoundError:
             raise _not_found(exhibit_id) from None
     shutil.rmtree(trash, ignore_errors=True)
+    shutil.rmtree(locate.pictures_root() / exhibit_id, ignore_errors=True)  # its gallery pictures

@@ -192,6 +192,7 @@ import {
   resetHostPanelSignals,
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
+import { EXHIBIT_SAVED_EVENT } from '../features/exhibits/exhibitBridge';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -5103,6 +5104,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (toolResult.success && toolResult.toolName) {
           emitToolDoneSignal(sessionId, toolResult.toolName);
         }
+        // An open Exhibits page lists the new exhibit; before the Team return below, so teammates' exhibits count too.
+        if (toolResult.exhibit) window.dispatchEvent(new CustomEvent(EXHIBIT_SAVED_EVENT));
         if (toolResult.success && HEARTBEAT_MUTATION_TOOL_NAMES.has(toolResult.toolName)) {
           window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } }));
         }

@@ -75,6 +75,17 @@ export function openArtifactPanel(selectedArtifactId: string): void {
   notifyTeamPanelState(nextState, true);
 }
 
+/** Open the team panel on one tab, keeping the rest of its state. */
+export function openTeamPanelTab(activeTab: TabType): void {
+  const nextState: TeamPanelState = {
+    ...loadTeamPanelState(),
+    expanded: true,
+    activeTab,
+  };
+  saveTeamPanelState(nextState);
+  notifyTeamPanelState(nextState, true);
+}
+
 export function useTeamPanelState(sessionId?: string, activeMode = true): UseTeamPanelStateResult {
   const [state, setState] = useState<TeamPanelState>(loadTeamPanelState);
 

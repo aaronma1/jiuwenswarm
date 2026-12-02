@@ -194,18 +194,27 @@ def _json_script(dom: str | None, element_id: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+FILE_LIB_BASE = kit.LIB_DIR.as_uri() + "/"
+
+
+def file_page(html: str) -> str:
+    """A prepared page made ready to open from a file: in a headless browser, with the libraries as file: URLs.
+
+    The page keeps the limits it has in the viewer: scripts only from the host's own libraries, no network
+    requests, no forms. A page opened from a file with no charset would be read as Windows-1252, so say it.
+    """
+    policy = f'<meta http-equiv="Content-Security-Policy" content="{kit.page_csp("file:")}">'
+    return kit.insert_in_head(html, '<meta charset="utf-8">' + policy)
+
+
 def _read_in_browser(
     browser: str, exhibit_id: str, version: int, element_id: str, budget_ms: int, timeout: int,
     view: str = "page", check: bool = False, outline: bool = False,
 ) -> dict | None:
     """Open one version as a file: page in the browser, with the kit's reporting script, and read its JSON back."""
     page, _ = store.exhibit_html(exhibit_id, version)
-    html = kit.prepare_page(page, view, check=check, outline=outline, exhibit_id=exhibit_id,
-                            lib_base=kit.LIB_DIR.as_uri() + "/")
-    # The page keeps the limits it has in the viewer: scripts only from the host's own libraries, no network
-    # requests, no forms. A page opened from a file with no charset would be read as Windows-1252, so say it.
-    policy = f'<meta http-equiv="Content-Security-Policy" content="{kit.page_csp("file:")}">'
-    html = kit.insert_in_head(html, '<meta charset="utf-8">' + policy)
+    html = file_page(kit.prepare_page(page, view, check=check, outline=outline, exhibit_id=exhibit_id,
+                                      lib_base=FILE_LIB_BASE))
     # The browser may still hold files in its profile when we're done, so cleanup is best effort.
     with tempfile.TemporaryDirectory(prefix="exhibit-check-", ignore_cleanup_errors=True) as work:
         source = Path(work) / "page.html"

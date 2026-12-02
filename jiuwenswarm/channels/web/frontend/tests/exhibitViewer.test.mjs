@@ -18,7 +18,6 @@ import {
   parseExhibitResult,
 } from '../node_modules/.cache/exhibit-viewer/features/tool-events/toolEventNormalizer.mjs';
 import {
-  EXHIBIT_PREVIEW_MIME,
   HTML_PREVIEW_SANDBOX,
   previewKind,
 } from '../node_modules/.cache/exhibit-viewer/components/ArtifactsPanel/filePreviewModel.mjs';
@@ -46,7 +45,8 @@ test('bridge ignores other channels and malformed envelopes', () => {
     'exhibit',
     ['exhibit'],
     { channel: 'exhibit-quote', reqId: 'r1', op: 'get', key: 'k' },
-    { channel: 'exhibit-scroll', y: 3 },
+    { channel: 'exhibit-scroll', y: 'top' },
+    { channel: 'exhibit-unknown', x: 1 },
     { channel: 'exhibit-snapshot', reqId: 'r1' },
     { reqId: 'r1', op: 'get', key: 'k' },
     dataMessage({ reqId: 7 }),
@@ -223,9 +223,12 @@ test('live and history tool results both carry the exhibit block', () => {
   assert.equal('exhibit' in none, false);
 });
 
-test('exhibit items are routed to the exhibit viewer, not a file preview', () => {
-  assert.equal(previewKind({ name: 'Quarterly review', mimeType: EXHIBIT_PREVIEW_MIME }), 'exhibit');
+test('the artifacts panel knows nothing about exhibits', async () => {
   assert.equal(previewKind({ name: 'page.html', mimeType: 'text/html' }), 'html');
+  for (const file of ['FilePreview.tsx', 'filePreviewModel.ts', 'ArtifactExpandedPanel.tsx', 'artifactCollection.ts']) {
+    const source = await read(`../src/components/ArtifactsPanel/${file}`);
+    assert.ok(!/exhibit/i.test(source), `${file} must not mention exhibits`);
+  }
 });
 
 test('exhibit viewer frame uses the shared sandbox, which keeps an opaque origin', async () => {
@@ -247,10 +250,25 @@ test('viewer routes frame messages through the bridge with the shell exhibit id'
   assert.match(source, /classifyFrameMessage\(event, frameRef\.current\?\.contentWindow \?\? null, exhibitId\)/);
 });
 
-test('the artifact panel renders exhibit items with the exhibit viewer', async () => {
-  const preview = await read('../src/components/ArtifactsPanel/FilePreview.tsx');
-  assert.match(preview, /kind === 'exhibit'/);
-  assert.match(preview, /<ExhibitViewer/);
+test('exhibits open in their own closable tab of the right-hand panel', async () => {
+  const panel = await read('../src/components/ToolPanel/index.tsx');
+  assert.match(panel, /key: EXHIBIT_PANEL_TAB/);
+  assert.match(panel, /<ExhibitViewer/);
+  assert.match(panel, /closeExhibitPanel\(resolvedSessionId\)/);
+  const card = await read('../src/features/exhibits/ExhibitCard.tsx');
+  assert.match(card, /from '.\/exhibitPanel'/);
+  const state = await read('../src/features/exhibits/exhibitPanel.ts');
+  assert.match(state, /export const EXHIBIT_PANEL_TAB = 'exhibit'/);
+  assert.match(state, /openSingleAgentPanel\(EXHIBIT_PANEL_TAB\)/);
+  assert.match(state, /openTeamPanelTab\(EXHIBIT_PANEL_TAB\)/);
+});
+
+test('the Exhibits page reads the list again when an exhibit is saved', async () => {
+  const ws = await read('../src/hooks/useWebSocket.ts');
+  assert.match(ws, /if \(toolResult\.exhibit\) window\.dispatchEvent\(new CustomEvent\(EXHIBIT_SAVED_EVENT\)\)/);
+  const gallery = await read('../src/features/exhibits/ExhibitGalleryPage.tsx');
+  assert.match(gallery, /window\.addEventListener\(EXHIBIT_SAVED_EVENT, bump\)/);
+  assert.match(gallery, /window\.setInterval\(bump, REFRESH_INTERVAL_MS\)/);
 });
 
 test('a refresh event reaches only the viewer of the same exhibit', () => {

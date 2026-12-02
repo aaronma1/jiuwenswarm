@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import threading
@@ -19,6 +20,7 @@ LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 def _root(tmp_path, monkeypatch) -> Path:
     folder = tmp_path / "exhibits"
     monkeypatch.setattr(locate, "exhibits_root", lambda: folder)
+    monkeypatch.setattr(locate, "pictures_root", lambda: tmp_path / "pictures")
     return folder
 
 
@@ -312,6 +314,57 @@ def test_the_view_is_remembered_and_old_exhibits_open_in_their_old_format(root):
     assert store.exhibit_kind(store.load_meta(meta["id"])) == "freeform"
     assert _save("Opens as slides", "<p>x</p>", first_view="slides")[0]["view"] == "slides"
     assert _save("Bad first view", "<p>x</p>", first_view="poster")[0]["view"] == "page"
+
+
+def test_the_last_view_is_kept_in_ui_json_not_meta_json(root):
+    meta = _save(first_view="slides")[0]
+    store.set_view(meta["id"], "document")
+    assert store.load_meta(meta["id"])["view"] == "slides"  # the view it was made with stays
+    assert json.loads((root / meta["id"] / "ui.json").read_text(encoding="utf-8")) == {"view": "document"}
+    assert store.exhibit_view(store.load_meta(meta["id"])) == "document"
+    (root / meta["id"] / "ui.json").write_text("{broken", encoding="utf-8")
+    assert store.exhibit_view(store.load_meta(meta["id"])) == "slides"  # unreadable UI state is ignored
+
+
+def test_pinning_keeps_the_first_pin_time_and_survives_other_ui_changes(root):
+    meta = _save()[0]
+    assert not store.is_pinned(meta["id"])
+    assert store.set_pinned(meta["id"], True) is True
+    first = store.read_ui(meta["id"])["pinned_at"]
+    store.set_pinned(meta["id"], True)
+    store.set_view(meta["id"], "slides")
+    assert store.read_ui(meta["id"]) == {"pinned_at": first, "view": "slides"}
+    assert store.set_pinned(meta["id"], False) is False
+    assert store.read_ui(meta["id"]) == {"view": "slides"}
+    _fails("exhibit_not_found", store.set_pinned, "no-such-exhibit", True)
+    _fails("exhibit_not_found", store.set_pinned, "no-such-exhibit", False)
+    assert not (root / "no-such-exhibit").exists()
+
+
+def test_gallery_order_is_pinned_first_by_pin_time_then_newest(root, monkeypatch):
+    times = itertools.count(1)
+    monkeypatch.setattr(store, "now", lambda: f"2026-12-02T00:00:{next(times):02d}+00:00")
+    old, middle, new = (_save(title)[0]["id"] for title in ("Old sales", "Middle", "New sales"))
+    assert [m["id"] for m, _ in store.gallery_entries()] == [new, middle, old]
+    store.set_pinned(old, True)
+    store.set_pinned(middle, True)
+    assert [m["id"] for m, _ in store.gallery_entries()] == [old, middle, new]
+    assert [m["id"] for m, _ in store.gallery_entries("  SALES ")] == [old, new]
+    assert store.gallery_entries("nothing like it") == []
+
+
+def test_the_gallery_query_matches_the_summary_too(root):
+    meta = _save("Plain title", "<p>x</p>", summary="Quarterly revenue by region")[0]
+    assert [m["id"] for m, _ in store.gallery_entries("revenue")] == [meta["id"]]
+
+
+def test_delete_removes_the_exhibits_gallery_pictures(root, tmp_path):
+    meta = _save()[0]
+    pictures = tmp_path / "pictures" / meta["id"]
+    pictures.mkdir(parents=True)
+    (pictures / "v1-light-abc.png").write_bytes(b"png")
+    store.delete_exhibit(meta["id"])
+    assert not pictures.exists()
 
 
 def test_exhibits_made_from_old_presets_keep_working_and_change_freely(root):

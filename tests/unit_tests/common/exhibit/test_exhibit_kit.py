@@ -55,7 +55,7 @@ def test_every_kit_file_is_a_script_or_style_body_and_none_is_missing():
     expected = {
         "lib-loader.js", "bridge.js", "standalone-bridge.js", "calm.js", "quote.js", "place.js", "chart-kit.js",
         "diagram-kit.js", "check.js", "outline.js", "slides.js", "document.js", "charts.js", "snapshot.js", "items.js",
-        "mold-blocks.js", "mold-slides.js", "mold-document.js", "thumbs.js",
+        "mold-blocks.js", "mold-slides.js", "mold-document.js", "thumbs.js", "item-only.js",
         "scrollbar.css", "font.css", "parts.css", "mold-slides.css", "mold-document.css",
     }
     assert names == expected
@@ -83,7 +83,7 @@ def test_scripts_are_whole_blocks_with_every_placeholder_filled():
         for block in _script_blocks(page):
             assert "</script" not in block
         for placeholder in ("__LIBS__", "__PALETTE__", "__LOOK__", "__LAYOUT__", "__THUMB__", "__ICONS__", "__DATA__",
-                            "__SKILL_COLORS__", "HEXAGON"):
+                            "__SKILL_COLORS__", "HEXAGON", "__LABELS__"):
             assert placeholder not in page, placeholder
 
 
@@ -355,3 +355,14 @@ def test_the_shared_modules_do_not_import_openjiuwen(tmp_path):
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False,
                           env={**os.environ, "JIUWENSWARM_DATA_DIR": str(tmp_path / "data")})
     assert done.returncode == 0 and done.stdout.strip().endswith("OK"), done.stderr[-2000:]
+
+
+def test_the_item_rail_is_labelled_in_the_viewers_language():
+    page = "<html><head></head><body><pre>code</pre><div class='ex-callout'>Note</div></body></html>"
+    english = kit.prepare_page(page, "page")
+    chinese = kit.prepare_page(page, "page", lang="zh")
+    assert '"edit": "Edit data"' in english and "编辑数据" not in english
+    assert '"edit": "编辑数据"' in chinese
+    assert kit.prepare_page(page, "page", lang="fr") == english  # unknown languages fall back to English
+    # The outline's item names stay English for the agent whatever the viewer's language.
+    assert '"edit": "Edit data"' in kit.prepare_page(page, "page", outline=True, exhibit_id=None)

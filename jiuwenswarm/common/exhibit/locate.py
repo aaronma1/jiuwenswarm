@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.paths import get_workspace_root_dir
+from jiuwenswarm.common.paths import get_root_dir, get_workspace_root_dir
 
 EXHIBITS_DIR_NAME = "exhibits"
 EXHIBIT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -22,6 +22,14 @@ _CODE_IN_TEXT_RE = re.compile(r"#([0-9a-f]{6})\b")
 def exhibits_root() -> Path:
     """The folder holding every exhibit: `<workspace root>/exhibits` (per tenant in the enterprise edition)."""
     return get_workspace_root_dir() / EXHIBITS_DIR_NAME
+
+
+def pictures_root() -> Path:
+    """The folder of the gallery's cached pictures, one subfolder per exhibit: `<data root>/cache/exhibits/pictures`.
+
+    Everything in it can be made again from the exhibits.
+    """
+    return get_root_dir() / "cache" / "exhibits" / "pictures"
 
 
 def load_json(file: Path) -> Any:

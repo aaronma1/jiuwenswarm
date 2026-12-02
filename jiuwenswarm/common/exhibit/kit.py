@@ -209,9 +209,33 @@ _COPY_ICON = (
 )
 
 
-def _items_script() -> str:
+# The item rail's labels in the viewer's languages ({kind}, {name} and {n} are filled in by items.js).
+ITEM_LABELS = {
+    "en": {
+        "export": "Export", "edit": "Edit data", "ref": "Mention in chat", "copy": "Copy",
+        "exportItem": "Export the {kind} “{name}”", "editItem": "Edit the data of the {kind} “{name}”",
+        "refItem": "Mention the {kind} “{name}” in the chat", "copyItem": "Copy the {kind}",
+        "copyNamed": "Copy the {kind} “{name}”",
+        "kinds": {"chart": "chart", "diagram": "diagram", "drawing": "drawing", "callout": "callout", "panel": "panel",
+                  "code": "code block"},
+        "numbered": {"chart": "Chart {n}", "diagram": "Diagram {n}", "drawing": "Drawing {n}"},
+    },
+    "zh": {
+        "export": "导出", "edit": "编辑数据", "ref": "在对话中引用", "copy": "复制",
+        "exportItem": "导出{kind}“{name}”", "editItem": "编辑{kind}“{name}”的数据",
+        "refItem": "在对话中引用{kind}“{name}”", "copyItem": "复制{kind}", "copyNamed": "复制{kind}“{name}”",
+        "kinds": {"chart": "图表", "diagram": "图示", "drawing": "绘图", "callout": "提示框", "panel": "面板",
+                  "code": "代码块"},
+        "numbered": {"chart": "图表 {n}", "diagram": "图示 {n}", "drawing": "绘图 {n}"},
+    },
+}
+LANGUAGES = tuple(ITEM_LABELS)
+
+
+def _items_script(lang: str = "en") -> str:
     icons = {"export": _EXPORT_ICON, "edit": _PENCIL_ICON, "ref": _AGENT_ICON, "copy": _COPY_ICON}
-    return _script("items.js").replace("__ICONS__", json.dumps(icons))
+    labels = json.dumps(ITEM_LABELS.get(lang, ITEM_LABELS["en"]), ensure_ascii=False).replace("<", _ESC_LT)
+    return _script("items.js").replace("__ICONS__", json.dumps(icons)).replace("__LABELS__", labels)
 
 
 # Item rail (freeform pages): Export, Edit data and Reference beside each kit chart and diagram. Charts and diagrams
@@ -306,12 +330,77 @@ def _standalone_bridge(exhibit_id: str) -> str:
     return _script("standalone-bridge.js").replace("__DATA__", data)
 
 
+# ---------------------------------------------------------------- exported files
+
+# Libraries that are put inside an exported page, by the kit that needs them: an exported file has no host to load
+# them from, and must work offline when it is opened later.
+_INLINE_LIBS = {"echarts": uses_chart_kit, "mermaid": uses_diagram_kit}
+
+
+@lru_cache(maxsize=None)
+def _inline_library(name: str) -> str:
+    """The source of a vendored library, safe to put inside a script tag."""
+    source = (LIB_DIR / libraries()[name]["file"]).read_bytes().decode("utf-8")
+    # "</script" would end the tag, and "<!--" followed by "<script" would hide the end of it: write both with a
+    # backslash, which means the same inside a JavaScript string or regular expression.
+    source = re.sub(r"</(script)", r"<\\/\1", source, flags=re.I)
+    return source.replace("<!--", "<\\!--")
+
+
+def library_scripts(page: str) -> str:
+    """The libraries a page's kits need, inside script tags, for a file that has no host to load them from.
+
+    A library that is already there makes the kit's loader (window.__exhibitLoad) skip loading it, so the kits run
+    unchanged.
+
+    Args:
+        page: The exhibit's HTML document.
+
+    Returns:
+        The script tags, or an empty string when the page needs no library.
+    """
+    needed = {name for name, uses in _INLINE_LIBS.items() if uses(page)}
+    if store.page_kind(page) == "charts":
+        needed.add("echarts")
+    return "".join(f'<script data-exhibit-lib="{name}">{_inline_library(name)}</script>' for name in sorted(needed))
+
+
+def item_only_script(item: str) -> str:
+    """The script that hides everything on the page except one chart or diagram, once the page has drawn it.
+
+    Args:
+        item: The item's id, as the item rail names it ("chart:sales", "diagram:2").
+    """
+    wanted = json.dumps(item).replace("<", _ESC_LT).replace("\N{LINE SEPARATOR}", _ESC_LS).replace("\N{PARAGRAPH SEPARATOR}", _ESC_PS)
+    return _script("item-only.js").replace("__ITEM__", wanted)
+
+
+def standalone_scripts(page: str, exhibit_id: str, item: str | None = None) -> str:
+    """What an exported page gets: its libraries, its saved data as window.exhibit, and the kits.
+
+    There is no viewer around an exported page, so window.exhibit works on a copy of the saved data taken now; changes
+    last until the page is closed. A preset deck draws its own slide buttons.
+
+    Args:
+        page: The exhibit's HTML document.
+        exhibit_id: The exhibit, whose saved data is copied in.
+        item: One chart or diagram to show alone ("chart:sales"); None for the whole page.
+
+    Returns:
+        The scripts and styles, for insert_in_head.
+    """
+    scripts = library_scripts(page) + _standalone_bridge(exhibit_id)
+    if item:
+        scripts += _items_script() + item_only_script(item)
+    return scripts + _preset_scripts(page, False)
+
+
 def _lib_base_script(lib_base: str) -> str:
     return "<script>window.__exhibitLibBase = " + json.dumps(lib_base).replace("<", _ESC_LT) + ";</script>"
 
 
 def inject_bridge(page: str, thumbnail: bool = False, check: bool = False, exhibit_id: str | None = None,
-                  outline: bool = False, snapshot: bool = False, lib_base: str = "") -> str:
+                  outline: bool = False, snapshot: bool = False, lib_base: str = "", *, lang: str = "en") -> str:
     """Add the host's scripts and styles to the top of the page's head.
 
     Args:
@@ -323,6 +412,8 @@ def inject_bridge(page: str, thumbnail: bool = False, check: bool = False, exhib
         snapshot: A copy that draws for a picture, on the saved data.
         lib_base: The URL the chart, diagram and image libraries are loaded from (ending in "/"), set as
             window.__exhibitLibBase; without it a page that needs a library reports that it couldn't load.
+        lang: The viewer's language for the item rail's labels ("en" or "zh"; others fall back to "en"). The
+            outline's item names stay English: the agent reads them.
 
     Returns:
         The page with the scripts inserted.
@@ -337,13 +428,13 @@ def inject_bridge(page: str, thumbnail: bool = False, check: bool = False, exhib
     if outline:  # the item rail's names for charts and diagrams (it adds no rail outside the viewer)
         scripts += _items_script() + _script("outline.js")
     elif not thumbnail and not check and has_items(page):
-        scripts += _items_script()
+        scripts += _items_script(lang)
     scripts += _preset_scripts(page, thumbnail)
     return insert_in_head(page, scripts)
 
 
 def prepare_page(page: str, view: str = "page", *, check: bool = False, outline: bool = False,
-                 exhibit_id: str | None = None, lib_base: str = "") -> str:
+                 exhibit_id: str | None = None, lib_base: str = "", lang: str = "en") -> str:
     """The page as it is opened: laid out for a view, with the host's scripts added.
 
     Args:
@@ -354,10 +445,11 @@ def prepare_page(page: str, view: str = "page", *, check: bool = False, outline:
         outline: The outline's copy: the page laid out in the view, reporting its slides or pages.
         exhibit_id: The exhibit, for the saved data of the check and outline copies.
         lib_base: The URL the libraries are loaded from (see inject_bridge).
+        lang: The viewer's language (see inject_bridge).
 
     Returns:
         The HTML to show or to open in a browser.
     """
     if view in ("slides", "document") and not check and store.page_kind(page) == "":
         page = insert_in_head(page, mold_scripts(view, view=True))
-    return inject_bridge(page, check=check, exhibit_id=exhibit_id, outline=outline, lib_base=lib_base)
+    return inject_bridge(page, check=check, exhibit_id=exhibit_id, outline=outline, lib_base=lib_base, lang=lang)

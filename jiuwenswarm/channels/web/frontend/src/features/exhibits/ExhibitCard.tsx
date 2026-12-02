@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui';
 import type { ExhibitResult } from '../../types/message';
-import { openExhibitInPanel } from './exhibitArtifact';
+import { openExhibitInPanel } from './exhibitPanel';
 
 /** Compact card for an exhibit tool result in the chat; Open shows the exhibit in the right-hand panel. */
 export function ExhibitCard({ exhibit }: { exhibit: ExhibitResult }) {

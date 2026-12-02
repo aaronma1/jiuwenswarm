@@ -11,7 +11,7 @@ import { useOrganizationConversationKey } from '../../features/teamOrganization/
 import { useTranslation } from 'react-i18next';
 import { conversationKey, useChatStore, useSessionStore, useTodoStore } from '../../stores';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Building2, Info } from 'lucide-react';
+import { Building2, Info, Presentation } from 'lucide-react';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
 import { OrganizationTeamsList } from '../teamArea/OrganizationTeamsList';
 import { useSessionArtifacts, useSessionArtifactsCount } from '../ArtifactsPanel';
@@ -60,6 +60,8 @@ import { useSubagentStore, selectSubagents } from '../../stores/subagentStore';
 import { useMinWidth } from '../../hooks/useResponsive';
 import { DesktopBrowserPane } from '../DesktopBrowserPane';
 import { AppMarketPreviewReload, AppMarketSessionPreview } from '../AppMarketPanel/AppMarketSessionPreview';
+import { ExhibitViewer } from '../../features/exhibits/ExhibitViewer';
+import { closeExhibitPanel, EXHIBIT_PANEL_TAB, useOpenExhibit } from '../../features/exhibits/exhibitPanel';
 import './ToolPanel.css';
 import { SessionAssetList } from '../../features/sessionAssets/SessionAssetList';
 import { selectSessionAssets, useSessionAssetsStore } from '../../features/sessionAssets/sessionAssets';
@@ -174,6 +176,7 @@ export function ToolPanel({
   const mode = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const resolvedSessionId = sessionId ?? activeSessionId ?? '';
   const appMarketPreview = useSessionStore(s => s.runtimes[resolvedSessionId]?.appMarketPreview);
+  const openExhibit = useOpenExhibit(resolvedSessionId);
   const teamMembers = useSessionStore(s => s.runtimes[conversationId]?.teamMembers ?? []);
   const teamConnectionPresentation = useSessionStore((s) =>
     s.runtimes[activeSessionId ?? '']?.mode === 'team'
@@ -559,6 +562,10 @@ export function ToolPanel({
       useSessionStore.getState().setAppMarketPreview(resolvedSessionId, undefined);
       return;
     }
+    if (tab === EXHIBIT_PANEL_TAB) {
+      closeExhibitPanel(resolvedSessionId);
+      return;
+    }
     pluginTabs.closeTab(tab);
   };
 
@@ -622,13 +629,33 @@ export function ToolPanel({
             }
             showMiddleTab={isTeam ? true : subagentCount > 0}
             showBrowserTab={showBrowserTab}
-            additionalTab={appMarketPreview ? {
-              key: 'app', label: appMarketPreview.name, closable: true, closeLabel: t('appMarket.hidePane'),
-              actions: <AppMarketPreviewReload preview={appMarketPreview} />,
-              content: <AppMarketSessionPreview key={`${resolvedSessionId}:${appMarketPreview.instanceId}`}
-                sessionId={resolvedSessionId} preview={appMarketPreview} />,
-            } : undefined}
+            additionalTabs={[
+              ...(appMarketPreview ? [{
+                key: 'app', label: appMarketPreview.name, closable: true, closeLabel: t('appMarket.hidePane'),
+                actions: <AppMarketPreviewReload preview={appMarketPreview} />,
+                content: <AppMarketSessionPreview key={`${resolvedSessionId}:${appMarketPreview.instanceId}`}
+                  sessionId={resolvedSessionId} preview={appMarketPreview} />,
+              }] : []),
+              ...(openExhibit ? [{
+                key: EXHIBIT_PANEL_TAB,
+                label: openExhibit.title || t('exhibits.untitled'),
+                icon: <Presentation size={16} aria-hidden="true" />,
+                closable: true,
+                closeLabel: t('exhibits.closeTab'),
+                content: (
+                  <ExhibitViewer
+                    key={`${resolvedSessionId}:${openExhibit.exhibitId}:${openExhibit.version ?? ''}`}
+                    exhibitId={openExhibit.exhibitId}
+                    version={openExhibit.version}
+                    initialView={openExhibit.view}
+                    onDeleted={() => closeExhibitPanel(resolvedSessionId)}
+                  />
+                ),
+              }] : []),
+            ]}
             resolveActiveTab={(tab, count, review) => {
+              // Only reached when the exhibit tab isn't shown (it was closed).
+              if (tab === EXHIBIT_PANEL_TAB) return 'planning';
               if (tab === 'artifacts' && count > 0) return 'artifacts';
               if (tab === 'browser') return showBrowserTab ? 'browser' : 'planning';
               if (isTeam) return tab === 'review' && !review ? 'planning' : tab;

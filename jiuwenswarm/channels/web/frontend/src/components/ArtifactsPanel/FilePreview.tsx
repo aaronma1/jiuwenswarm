@@ -8,7 +8,6 @@ import { CodePreview } from './CodePreview';
 import { DocxPreview } from './DocxPreview';
 import { PresentationPreview } from './PresentationPreview';
 import { SpreadsheetPreview } from './SpreadsheetPreview';
-import { ExhibitViewer } from '../../features/exhibits/ExhibitViewer';
 import {
   HTML_PREVIEW_SANDBOX,
   artifactBinaryPreviewUrl,
@@ -26,7 +25,6 @@ export type PreviewArtifact = {
   downloadUrl?: string;
   path?: string;
   size?: number;
-  exhibit?: { exhibitId: string; version?: number; view?: 'page' | 'slides' | 'document' };
 };
 
 type TextKind = Extract<PreviewKind, 'markdown' | 'text' | 'code' | 'json' | 'jsonl'>;
@@ -106,17 +104,6 @@ export function FilePreview({
 }) {
   const { t } = useTranslation();
   const kind = previewKind(artifact);
-  if (kind === 'exhibit' && artifact.exhibit) {
-    // Exhibits are not files: they have no download URL, so this must come before the URL check.
-    return (
-      <ExhibitViewer
-        key={`${artifact.exhibit.exhibitId}:${artifact.exhibit.version ?? ''}`}
-        exhibitId={artifact.exhibit.exhibitId}
-        version={artifact.exhibit.version}
-        initialView={artifact.exhibit.view}
-      />
-    );
-  }
   const url = artifactBinaryPreviewUrl(artifact, window.location.origin);
   if (!url) return <Notice>{t('artifacts.previewMissingPath')}</Notice>;
   if (kind === 'unsupported') return <Notice>{t('artifacts.previewUnsupported')}</Notice>;

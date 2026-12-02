@@ -1,4 +1,7 @@
 (() => {
+  // Button labels in the viewer's language (kit.py fills them in).
+  const L = __LABELS__;
+  const fill = (text, vars) => String(text).replace(/\{(\w+)\}/g, (_, k) => (vars[k] === undefined ? "" : vars[k]));
   const heading = (el) => {
     let found = null;
     for (const h of document.querySelectorAll("h1,h2,h3,h4")) {
@@ -38,10 +41,10 @@
         title: el.getAttribute("aria-label") || el.getAttribute("data-name") || "", fallback: human(el.id) });
     });
     list.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-    const counts = {}, word = { chart: "Chart ", diagram: "Diagram ", drawing: "Drawing " };
+    const counts = {}, word = L.numbered;
     for (const it of list) {
       const n = counts[it.kind] = (counts[it.kind] || 0) + 1;
-      it.name = it.title || heading(it.el) || it.fallback || word[it.kind] + n;
+      it.name = it.title || heading(it.el) || it.fallback || fill(word[it.kind], { n });
     }
     return list;
   };
@@ -49,7 +52,7 @@
   let last = "", queued = false;
   // Text items (0.4.1): callouts, panels and code blocks get a Copy button. Their text is copied plain,
   // with list items as "- " or "1. " lines, so it pastes cleanly into a chat or a note.
-  const TEXT_KINDS = { callout: "callout", panel: "panel", code: "code block" };
+  const TEXT_KINDS = L.kinds;
   const clean = (t) => String(t || "").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, " ").trim();
   const plain = (el) => {
     if (el.tagName === "PRE") return el.textContent.replace(/\n+$/, "");
@@ -151,10 +154,10 @@
   const column = (id) => {
     const c = { col: document.createElement("div"), grp: document.createElement("div"), it: null };
     c.col.className = "col"; c.grp.className = "grp";
-    c.exp = button(ICONS.export, "Export", (b) => ask("export", c.it, b));
-    c.edit = button(ICONS.edit, "Edit data", (b) => ask("edit", c.it, b));
-    c.ref = button(ICONS.ref, "Copy reference", (b) => ask("ref", c.it, b));
-    c.copy = button(ICONS.copy, "Copy", (b) => ask("copy", c.it, b));
+    c.exp = button(ICONS.export, L.export, (b) => ask("export", c.it, b));
+    c.edit = button(ICONS.edit, L.edit, (b) => ask("edit", c.it, b));
+    c.ref = button(ICONS.ref, L.ref, (b) => ask("ref", c.it, b));
+    c.copy = button(ICONS.copy, L.copy, (b) => ask("copy", c.it, b));
     c.grp.append(c.exp, c.edit, c.ref, c.copy);
     const on = (yes) => { c.grp.classList.toggle("on", yes); outline(yes ? c.it : null); };
     c.grp.addEventListener("pointerenter", () => on(true));
@@ -212,15 +215,15 @@
       c.copy.hidden = !it.text;
       if (it.text) {
         c.edit.hidden = true;
-        c.copy.title = "Copy the " + TEXT_KINDS[it.kind] + (it.name ? " “" + it.name + "”" : "");
+        c.copy.title = fill(it.name ? L.copyNamed : L.copyItem, { kind: TEXT_KINDS[it.kind], name: it.name });
       } else {
       const info = window.__exhibitChartInfo && it.kind === "chart" ? window.__exhibitChartInfo.get(it.el) : null;
       c.edit.hidden = !(info && info.editable);
       c.edit.setAttribute("aria-pressed", String(!!editing && editing === it.key));
-      const kind = it.kind;
-      c.exp.title = "Export the " + kind + " “" + it.name + "”";
-      c.edit.title = "Edit the data of the " + kind + " “" + it.name + "”";
-      c.ref.title = "Copy a reference to the " + kind + " “" + it.name + "”";
+      const vars = { kind: L.kinds[it.kind] || it.kind, name: it.name };
+      c.exp.title = fill(L.exportItem, vars);
+      c.edit.title = fill(L.editItem, vars);
+      c.ref.title = fill(L.refItem, vars);
       }
       const h = c.grp.offsetHeight || 100;
       const top = Math.max(floor, r.top + scrollY), bottom = r.bottom + scrollY;

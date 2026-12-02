@@ -615,9 +615,13 @@ class ExhibitFormatRail(BaseInterruptRail):
         self._save_gate(ctx, gate)
 
     async def after_tool_call(self, ctx: Any) -> None:
-        """Count identical failing exhibit calls this turn (see the loop guard)."""
+        """Count identical failing exhibit calls this turn (see the loop guard); undo a skill load that failed."""
         inputs = getattr(ctx, "inputs", None)
-        if getattr(inputs, "tool_name", None) != _TOOL_NAME:
+        name = getattr(inputs, "tool_name", None)
+        if name in (_SKILL_TOOL, _READ_FILE_TOOL):
+            self._check_skill_loaded(ctx, inputs, name)
+            return
+        if name != _TOOL_NAME:
             return
         outcome = _tool_failure(getattr(inputs, "tool_result", None))
         if outcome is None:
@@ -647,6 +651,23 @@ class ExhibitFormatRail(BaseInterruptRail):
         count = int((chat.get(shape) or {}).get("count", 0)) + 1
         chat[shape] = {"count": max(count, failures[shape]["count"]), "error": error}
         self._save_gate(ctx, gate)
+
+    def _check_skill_loaded(self, ctx: Any, inputs: Any, name: str) -> None:
+        """Close the skill gate again when the call that opened it failed (a wrong path, a missing skill).
+
+        The gate opens when the loading call is approved, before it runs; a failed call would otherwise let the
+        agent write exhibits without the instructions.
+        """
+        raw = getattr(inputs, "tool_args", None) or getattr(getattr(inputs, "tool_call", None), "arguments", None)
+        if not _loads_exhibit_skill(name, _parse_args(raw)):
+            return
+        outcome = _tool_failure(getattr(inputs, "tool_result", None))
+        if outcome is None or outcome[0]:
+            return
+        gate = self._gate(ctx)
+        if gate.get("skill_loaded"):
+            gate["skill_loaded"] = False
+            self._save_gate(ctx, gate)
 
     def _ask(self, ctx: Any, gate: dict[str, Any], call_id: str, question: dict[str, Any]) -> Any:
         """Pause this call and show one question; remember which call we asked about.

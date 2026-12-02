@@ -129,10 +129,10 @@ class Harness:
         assert self.resolve(**PRESET).kind == "interrupt"
         return self.resolve({"a": answer}, **PRESET)
 
-    def tool_finished(self, result, **args):
+    def tool_finished(self, result, _tool="exhibit", **args):
         ctx = FakeCtx(self.session)
-        ctx.inputs = types.SimpleNamespace(tool_name="exhibit", tool_result=result, tool_args=json.dumps(args),
-                                           tool_call=FakeToolCall(**args))
+        ctx.inputs = types.SimpleNamespace(tool_name=_tool, tool_result=result, tool_args=json.dumps(args),
+                                           tool_call=FakeToolCall(_name=_tool, **args))
         asyncio.run(self.rail.after_tool_call(ctx))
 
     def brief(self, query):
@@ -562,6 +562,33 @@ def test_each_way_of_loading_the_skill_opens_the_gate(h, tool, args):
     assert h.call(tool, **args).kind == "approve"
     h.turn("make an exhibit")
     assert h.resolve(**PRESET).kind == "interrupt"
+
+
+def test_a_skill_load_that_failed_does_not_open_the_gate(h):
+    # skill_tool reports a wrong path or a missing skill as ToolOutput(success=False, error=...).
+    failed = types.SimpleNamespace(success=False, error="Skill not found: workswarm-builtin", data=None)
+    loaded = types.SimpleNamespace(success=True, error=None, data={"content": "# Exhibit"})
+    args = {"skill_name": "workswarm-builtin", "relative_file_path": _SKILL_PATH}
+    h.session = FakeSession()
+    h.turn("make an exhibit")
+    assert h.call("skill_tool", **args).kind == "approve"
+    h.tool_finished(failed, _tool="skill_tool", **args)
+    assert h.resolve(**PRESET).tool_result.startswith("[LOAD_SKILL]")
+    # A failure of some other skill or file leaves an open gate open.
+    h.call("skill_tool", **args)
+    h.tool_finished(loaded, _tool="skill_tool", **args)
+    h.tool_finished(failed, _tool="skill_tool", skill_name="some-other-skill")
+    h.tool_finished({"success": False, "error": "no such file"}, _tool="read_file", file_path="/tmp/notes.md")
+    assert h.resolve(**PRESET).kind == "interrupt"
+
+
+def test_a_read_file_load_that_failed_does_not_open_the_gate(h):
+    path = "/home/u/skills/workswarm-builtin/references/capabilities/exhibit/SKILL.md"
+    h.session = FakeSession()
+    h.turn("make an exhibit")
+    h.call("read_file", file_path=path)
+    h.tool_finished({"success": False, "error": "File not found"}, _tool="read_file", file_path=path)
+    assert h.resolve(**PRESET).tool_result.startswith("[LOAD_SKILL]")
 
 
 # ------------------------------------------------------------ saved page fill-in
