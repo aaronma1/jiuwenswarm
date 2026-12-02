@@ -21,6 +21,7 @@ import {
 } from '../../features/teamLeaderIdentity';
 import { AutoReviewerDetails } from './AutoReviewerStatus';
 import { McpAppView } from './McpAppView';
+import { ExhibitCard } from '../../features/exhibits/ExhibitCard';
 import { isSensitiveQuestion } from '../InteractionSlot/qaSummary';
 import { remapAskUserDispositionResult } from '../../types/askUserDisposition';
 
@@ -429,6 +430,7 @@ export function ToolGroupDisplay({
     .find((execution) => execution.result?.beamSearch)
     ?.result?.beamSearch;
   const mcpAppExecutions = visibleExecutions.filter((execution) => execution.result?.mcpApp);
+  const exhibitExecutions = visibleExecutions.filter((execution) => execution.result?.exhibit);
   const viewedSkillIds = Array.from(new Set([
     ...turnViewedSkillIds,
     ...collectViewedSkillIds(executions),
@@ -545,6 +547,10 @@ export function ToolGroupDisplay({
             sessionId={sessionId}
             appInstanceId={execution.toolCallId}
           />
+        ))}
+
+        {exhibitExecutions.map((execution) => (
+          <ExhibitCard key={execution.toolCallId} exhibit={execution.result!.exhibit!} />
         ))}
 
         {skillTrees.length > 0 && (

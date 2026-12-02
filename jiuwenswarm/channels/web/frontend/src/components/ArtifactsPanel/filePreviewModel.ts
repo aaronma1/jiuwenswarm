@@ -11,7 +11,10 @@ type PreviewResource = {
 };
 
 type TextKind = 'markdown' | 'text' | 'code' | 'json' | 'jsonl';
-export type PreviewKind = TextKind | 'html' | 'image' | 'video' | 'pdf' | 'docx' | 'spreadsheet' | 'presentation' | 'unsupported';
+export type PreviewKind = TextKind | 'exhibit' | 'html' | 'image' | 'video' | 'pdf' | 'docx' | 'spreadsheet' | 'presentation' | 'unsupported';
+
+/** Marker mime type of a previewable item that is a built-in exhibit, not a file. */
+export const EXHIBIT_PREVIEW_MIME = 'application/vnd.jiuwen.exhibit';
 
 const TEXT_EXTENSIONS = new Set(['conf', 'csv', 'ini', 'log', 'text', 'txt']);
 const IMAGE_MIME_TYPES = new Set([
@@ -153,6 +156,7 @@ export function decodeTextBytes(bytes: ArrayBuffer | Uint8Array): string {
 
 export function previewKind(file: PreviewFile): PreviewKind {
   const mime = (file.mimeType ?? '').toLowerCase();
+  if (mime === EXHIBIT_PREVIEW_MIME) return 'exhibit';
   const ext = fileExtension(file.name);
   if (mime === 'text/markdown' || ['md', 'markdown'].includes(ext)) return 'markdown';
   if (mime === 'application/json' || mime === 'text/json' || ext === 'json') return 'json';

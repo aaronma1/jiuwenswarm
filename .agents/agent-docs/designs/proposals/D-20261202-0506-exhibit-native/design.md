@@ -105,10 +105,10 @@ Key assumptions (to verify before implementation):
 
 Open questions (for review):
 
-- Q-1: on by default, or behind a config switch first? (Suggestion: off in the first release, turned on under Settings → Experimental.)
-- Q-2: is adding ECharts (about 1 MB) acceptable? Should diagrams use the host's Mermaid 11.15.0 (the plugin uses 12.3.0, so the diagram kit needs a regression pass)?
+- Q-1: on by default, or behind a config switch first? Decided 2026-12-02 by the author: on by default (`exhibit.enabled: true`).
+- Q-2: is adding ECharts acceptable, and should diagrams use the host's Mermaid 11.15.0? Interim answer (D-06): the plugin's exact versions are vendored, so neither the frontend dependencies nor the diagram kit change.
 - Q-3: which browser runs PDF export and the page check: the plugin's Edge / Chrome / Playwright Chromium search order, or the browser runtime the host already ships?
-- Q-4: how to handle the tool name clash when the old plugin is installed alongside the built-in feature (see chapter 7).
+- Q-4: how to handle the tool name clash when the old plugin is installed alongside the built-in feature (see chapter 7). Decided 2026-12-02 for phases 1–2: no special handling.
 - Q-5: is "展品" the right Chinese name (it is the one the plugin manifest uses)?
 - Q-6: in the enterprise edition, do the `exhibit.*` RPCs need `local_only=False`, and how are they authorized per tenant?
 
@@ -160,7 +160,7 @@ Solid arrows are calls or data reads and writes; dotted arrows are interrupt and
 
 #### D-03 Storage moves into the profile, layout unchanged
 
-- Choice and basis: the root is `get_profile_data_dir() / "exhibits"`, which gives per-tenant isolation in the enterprise edition. The layout inside stays `v<n>.html`, `meta.json`, `data.json`, so old data imports directly and plugin code can be reused.
+- Choice and basis: the root is `get_workspace_root_dir() / "exhibits"` (revised 2026-12-02 from `get_profile_data_dir()`: the workspace root follows the bound tenant, while the profile directory is shared across tenants), which gives per-tenant isolation in the enterprise edition. The layout inside stays `v<n>.html`, `meta.json`, `data.json`, so old data imports directly and plugin code can be reused.
 - Cost: two processes write the same directory, so it needs locking (5.8).
 
 #### D-04 Remove the local HTTP server
@@ -170,15 +170,15 @@ Solid arrows are calls or data reads and writes; dotted arrows are interrupt and
 
 #### D-05 The format question becomes an interrupt owned by its rail
 
-- Choice and basis: following `CuaDelegationApprovalRail`, `ExhibitFormatRail(ConfirmInterruptRail)` raises its own interrupt with `tool_names=["exhibit"]`. The answer is read by interrupt owner, and the resume goes through `prepare_nonpermission_resume`, so the "run before the permission rail and delete the answer" workaround is no longer needed.
-- Cost: the resumed call skips the permission rail. The exhibit tool only writes its own directory under the profile; reviewers need to confirm its permission scope (an internal write, not `internal_readonly`) is acceptable.
+- Choice and basis: `ExhibitFormatRail(BaseInterruptRail)` with `interrupt_kind = ASK_USER` raises its own interrupt with `tool_names=["exhibit"]` (revised 2026-12-02: `ConfirmInterruptRail` only carries approve/reject answers, so it cannot offer Document / Slides / Freeform). Its questions set `allow_other: False`, a new opt-out in `interrupt_helpers._build_multi_questions`. The answer is read by interrupt owner, and the resume goes through `prepare_nonpermission_resume`, so the "run before the permission rail and delete the answer" workaround is no longer needed.
+- Cost: the resumed call skips the permission rail. The exhibit tool only writes its own directory under the profile; there is no internal-write permission scope today, so the tool is classed `internal_readonly` (the `path_*` scopes would ask for approval on every call). Reviewers need to confirm this is acceptable.
 - Holds if: A-3.
 
 #### D-06 One source for the page kit and libraries
 
-- Choice and basis: the kit scripts and CSS are taken out of the strings in `exhibit_tool.py` into `jiuwenswarm/resources/exhibit/`. ECharts, Mermaid and html-to-image are placed in the same directory at build time (no runtime CDN download). The frontend loads them through the application plugin's asset route; the page check and export read the same directory on the backend and inline it.
-- Cost: about 4 MB more in the install package; the open source notice must be updated.
-- Related open question: Q-2.
+- Choice and basis: the kit scripts and CSS are taken out of the strings in `exhibit_tool.py` into `jiuwenswarm/resources/exhibit/`. ECharts 5.5.1, Mermaid 12.3.0 and html-to-image 1.11.11 (the plugin's exact versions) are vendored in `resources/exhibit/lib/` with a `LIBS.json` of SHA-256 hashes (no runtime CDN download, no new npm dependency). The frontend loads them through the application plugin's asset route; the page check and export read the same directory on the backend and inline it.
+- Cost: about 6.3 MB more in the repository and install package (Mermaid is 5.5 MB); the open source notice is updated.
+- Resolves Q-2 for now: no change to the frontend's own ECharts or Mermaid dependencies.
 
 #### D-07 Page check stays in AgentServer, export moves to the gateway
 
@@ -395,6 +395,7 @@ Phase 1 can be tested before the frontend exists: the tool still returns its tex
 | Date | Reviewer / approver | Topic | Outcome | Changes and basis |
 | --- | --- | --- | --- | --- |
 | 2026-12-02 | — | First draft | Awaiting review | Created |
+| 2026-12-02 | aaron (author) | Phases 1–2 scope and defaults | Phases 1–2 implemented first; on by default; no special handling for the old plugin | Revised D-03 (workspace root), D-05 (ask_user-kind interrupt, `allow_other`, `internal_readonly` scope), D-06 (vendored libraries), Q-1, Q-2, Q-4 |
 
 ## 11. References and hand-over
 

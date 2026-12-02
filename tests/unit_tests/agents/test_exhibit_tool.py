@@ -69,7 +69,8 @@ def test_the_card_lists_the_actions_and_is_directly_visible(tool):
 
 def test_the_description_keeps_what_the_rail_relies_on(tool):
     text = tool.card.description
-    for phrase in ('skill_name "exhibit"', "call preset", "[USER_CHOSE_CHAT]", "html_file", "send_file_to_user",
+    # The rail's skill gate accepts the catalog skill's exhibit SKILL.md; there is no top-level "exhibit" skill.
+    for phrase in ('skill_name "workswarm-builtin"', '"references/capabilities/exhibit/SKILL.md"', "call preset", "[USER_CHOSE_CHAT]", "html_file", "send_file_to_user",
                    "window.exhibit", "Skip it for short answers", "call preset first (no name needed), before you plan or research it"):
         assert phrase in text, phrase
     assert len(text.split()) < 230
@@ -327,16 +328,16 @@ def test_list_has_no_gallery_and_names_each_exhibit_by_reference(tool):
     assert call(tool, action="list")["exhibits"] == []
 
 
-def test_read_returns_data_html_and_the_exhibit_block(tool):
+def test_read_returns_data_and_html_without_a_card_block(tool):
     exhibit = show(tool)
     store.apply_data_op(exhibit["exhibit_id"], {"op": "set", "key": "count", "value": 3})
     result = call(tool, action="read", exhibit_id=exhibit["exhibit_id"], include_html=True)
     assert result["data"] == {"count": 3}
     assert "<p>Hello</p>" in result["html"] and result["truncated"] is False and result["version"] == 1
-    assert result["exhibit"] == {"exhibit_id": exhibit["exhibit_id"], "version": 1, "title": "Test exhibit", "view": "page"}
+    assert "exhibit" not in result  # reading must not add another card to the chat
     assert result["reference"] == exhibit["reference"] and result["versions"] == 1 and result["view"] == "page"
     bare = call(tool, action="read", exhibit_id=exhibit["exhibit_id"])
-    assert "html" not in bare and bare["exhibit"]["version"] == 1
+    assert "html" not in bare and "exhibit" not in bare
     long = show(tool, title="Long", html="<p>" + "x" * (tool_module._MAX_READ_CHARS + 10) + "</p>")
     cut = call(tool, action="read", exhibit_id=long["exhibit_id"], include_html=True)
     assert cut["truncated"] is True and len(cut["html"]) == tool_module._MAX_READ_CHARS
@@ -346,7 +347,7 @@ def test_read_of_an_older_version_reports_that_version(tool):
     first = show(tool, html="<p>one</p>")
     show(tool, exhibit_id=first["exhibit_id"], html="<p>two</p>")
     old = call(tool, action="read", exhibit_id=first["exhibit_id"], version=1, include_html=True)
-    assert "one" in old["html"] and old["exhibit"]["version"] == 1 and old["versions"] == 2
+    assert "one" in old["html"] and old["version"] == 1 and old["versions"] == 2
 
 
 def test_read_and_show_carry_the_outline_when_there_is_one(tool, monkeypatch):

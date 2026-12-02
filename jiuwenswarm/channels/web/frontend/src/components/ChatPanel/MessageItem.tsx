@@ -51,8 +51,7 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { fileArtifactId } from '../ArtifactsPanel';
-import { openArtifactPanel } from '../../features/teamPanelState';
-import { openSingleAgentPanel } from '../../features/singleAgentPanelState';
+import { openArtifactPanelForActiveMode } from '../../features/artifactPanelOpen';
 import { WebUIHost } from '../../features/webui';
 import { openFileInDesktopBrowser } from '../../features/desktopBrowserFile';
 import { executeDesktopSave, type DesktopSaveApiResult } from '../../utils/desktopSave';
@@ -94,16 +93,6 @@ const CHAT_FILE_CATEGORY_LABEL_KEY: Record<ChatFileCategory, string> = {
   document: 'chatUi.fileTypeDocument',
   file: 'chatUi.fileTypeFile',
 };
-
-function openArtifactPanelForActiveMode(selectedArtifactId: string): void {
-  const sessionId = useChatStore.getState().activeSessionId;
-  const mode = useSessionStore.getState().runtimes[sessionId ?? '']?.mode ?? 'agent';
-  if (mode === 'team' || mode === 'auto_harness') {
-    openArtifactPanel(selectedArtifactId);
-    return;
-  }
-  openSingleAgentPanel('artifacts', selectedArtifactId);
-}
 
 export const MarkdownMessageBody = memo(function MarkdownMessageBody({
   content,

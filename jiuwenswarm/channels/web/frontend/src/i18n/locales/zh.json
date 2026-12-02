@@ -7273,6 +7273,26 @@
     "approve": "授权",
     "waiting": "处理中..."
   },
+  "exhibits": {
+    "open": "打开",
+    "untitled": "未命名展品",
+    "versionLabel": "v{{version}}",
+    "versionSwitch": "展品版本",
+    "viewSwitch": "展品视图",
+    "view": {
+      "page": "页面",
+      "slides": "幻灯片",
+      "document": "文档"
+    },
+    "prevPage": "上一页",
+    "nextPage": "下一页",
+    "pagePosition": "{{current}} / {{total}}",
+    "frameTitle": "展品",
+    "loading": "正在加载展品…",
+    "loadFailed": "无法加载展品",
+    "notFound": "该展品已不存在，可能已被删除。",
+    "retry": "重试"
+  },
   "mcpApp": {
     "loading": "正在加载应用…",
     "loadFailed": "无法加载应用",

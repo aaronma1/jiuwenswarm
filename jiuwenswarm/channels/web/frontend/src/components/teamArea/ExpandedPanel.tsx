@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, type ReactNode } from 'react';
 import { useFullscreenPanel } from '../../hooks';
 import { useSessionArtifactsCount } from '../ArtifactsPanel';
 import { ArtifactExpandedPanel } from '../ArtifactsPanel';
+import { resolvePreviewableArtifact } from '../ArtifactsPanel/artifactPreviewRegistry';
+import { exhibitArtifactFromId } from '../../features/exhibits/exhibitArtifact';
 import { ExpandedPanelTabs, useExpandedPanelTabs, type PanelTabAddAction, type PanelTabItem } from './ExpandedPanelTabs';
 import { OrgInfoPanel } from './OrgInfoPanel';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
@@ -62,7 +64,12 @@ export function ExpandedPanel({
   const mode = useSessionStore((state) => state.runtimes[activeSessionId ?? '']?.mode);
   const showOrganization = organizationUiEnabled && mode === 'team';
   const tabPanelId = useId();
-  const artifactsCount = useSessionArtifactsCount();
+  const listedArtifactsCount = useSessionArtifactsCount();
+  // Items opened through the preview registry (session assets, exhibits) are not in the listed artifacts;
+  // count the selected one so the artifacts tab exists and can show it.
+  const artifactsCount =
+    listedArtifactsCount ||
+    (resolvePreviewableArtifact(selectedArtifactId) ?? exhibitArtifactFromId(selectedArtifactId) ? 1 : 0);
   const {
     ref: fullscreenRef,
     isFullscreen,

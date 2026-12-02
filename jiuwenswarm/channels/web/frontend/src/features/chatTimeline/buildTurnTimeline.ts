@@ -684,9 +684,12 @@ export function messageHasDeliverable(message: Message): boolean {
 }
 
 export function filterDeliverableExecutions(executions: ToolExecution[]): ToolExecution[] {
-  // MCP App views stay visible when the turn is folded, like sent files.
+  // MCP App views and exhibit cards stay visible when the turn is folded, like sent files.
   return executions.filter(
-    (execution) => isDeliverableToolName(execution.toolCall.name) || Boolean(execution.result?.mcpApp)
+    (execution) =>
+      isDeliverableToolName(execution.toolCall.name) ||
+      Boolean(execution.result?.mcpApp) ||
+      Boolean(execution.result?.exhibit)
   );
 }
 

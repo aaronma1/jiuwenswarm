@@ -234,7 +234,7 @@ def _read(inputs: dict[str, Any]) -> dict[str, Any]:
         result["version"] = chosen
         result["html"] = page[:_MAX_READ_CHARS]
         result["truncated"] = len(page) > _MAX_READ_CHARS
-    result["exhibit"] = _exhibit_block(meta, chosen, kind)
+    # No "exhibit" block: reading is for the agent, and a card per read would repeat the exhibit in the chat.
     return result
 
 
@@ -335,7 +335,8 @@ class ExhibitTool(Tool):
                     "exact, or something the user will interact with or keep refining: charts and dashboards, reports, "
                     "documents, slide decks, calculators, trackers, quizzes, UI mockups. Skip it for short "
                     "answers, or when the user wants a file in their project or in a specific format.\n\n"
-                    'Before your first call, load the instructions: skill_tool with skill_name "exhibit". To make a '
+                    'Before your first call, load the instructions: skill_tool with skill_name "workswarm-builtin" and '
+                    'relative_file_path "references/capabilities/exhibit/SKILL.md". To make a '
                     "new exhibit, call preset first (no name needed), before you plan or research it. The user picks "
                     "how it opens, or an answer in chat, so calling preset is also how you suggest an exhibit; don't ask in chat first. "
                     "If a result says [USER_CHOSE_CHAT], answer in chat and don't call exhibit again for that "

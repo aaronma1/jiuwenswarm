@@ -7274,6 +7274,26 @@
     "approve": "Authorize",
     "waiting": "Processing..."
   },
+  "exhibits": {
+    "open": "Open",
+    "untitled": "Untitled exhibit",
+    "versionLabel": "v{{version}}",
+    "versionSwitch": "Exhibit version",
+    "viewSwitch": "Exhibit view",
+    "view": {
+      "page": "Page",
+      "slides": "Slides",
+      "document": "Document"
+    },
+    "prevPage": "Previous page",
+    "nextPage": "Next page",
+    "pagePosition": "{{current}} / {{total}}",
+    "frameTitle": "Exhibit",
+    "loading": "Loading exhibit…",
+    "loadFailed": "Could not load the exhibit",
+    "notFound": "This exhibit no longer exists. It may have been deleted.",
+    "retry": "Retry"
+  },
   "mcpApp": {
     "loading": "Loading app…",
     "loadFailed": "Could not load app",

@@ -1,0 +1,11 @@
+requires_sdk: false
+id: exhibit
+name: Exhibit
+version: 1.0.0
+description: Serves saved exhibits (pages, slides and documents) to the web viewer
+author: JiuwenSwarm
+min_jiuwenswarm_version: "0.2.5"
+package_type: application
+requires_transport: true
+dependencies: {}
+permissions: []

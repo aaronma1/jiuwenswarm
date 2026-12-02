@@ -5166,6 +5166,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             beamSearch: toolResult.beamSearch,
             ...(toolResult.mermaid ? { mermaid: toolResult.mermaid } : {}),
             ...(toolResult.mcpApp ? { mcpApp: toolResult.mcpApp } : {}),
+            ...(toolResult.exhibit ? { exhibit: toolResult.exhibit } : {}),
             ...(toolResult.timedOut ? { timedOut: true } : {}),
             reviewer: toolResult.reviewer,
           },
