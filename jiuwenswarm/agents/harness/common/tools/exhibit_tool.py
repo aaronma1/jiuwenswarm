@@ -15,8 +15,8 @@ from typing import Any
 
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure
 
-from jiuwenswarm.common.exhibit import check, kit, notes, settings, store
-from jiuwenswarm.common.exhibit.store import ExhibitError
+from jiuwenswarm.common.exhibit import check, exhibits, kit, notes, settings
+from jiuwenswarm.common.exhibit.exhibits import ExhibitError
 
 _MAX_READ_CHARS = 100_000
 _ACTIONS = ("show", "preset", "list", "read", "open", "delete")
@@ -70,7 +70,7 @@ def _session_id(session: Any) -> str | None:
             value = method() if callable(method) else None
         except Exception:  # pylint: disable=broad-exception-caught
             value = None  # a session we can't read is just not recorded
-        if isinstance(value, str) and store.SESSION_ID_RE.match(value.strip()):
+        if isinstance(value, str) and exhibits.SESSION_ID_RE.match(value.strip()):
             return value.strip()
     return None
 
@@ -86,7 +86,7 @@ def _version_input(inputs: dict[str, Any]) -> int | None:
 
 def _block_view(meta: dict[str, Any], kind: str) -> str:
     """The view the exhibit opens in: the last one it was shown in, or the one an old preset's kind implies."""
-    return store.exhibit_view(meta) if kind == "freeform" else store.view_for_kind(kind)
+    return exhibits.exhibit_view(meta) if kind == "freeform" else exhibits.view_for_kind(kind)
 
 
 def _exhibit_block(meta: dict[str, Any], version: int, kind: str, notes_for_user: list[str] | None = None) -> dict[str, Any]:
@@ -104,7 +104,7 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     if edits not in (None, [], "") and not inputs.get("exhibit_id"):
         # Edits with no exhibit_id are for the exhibit this chat last made or changed (told to add the id, a model
         # re-sent the id without its edits 12 times).
-        ours = [m for m in store.list_exhibits() if session_id and session_id in store.sessions_of(m)]
+        ours = [m for m in exhibits.list_exhibits() if session_id and session_id in exhibits.sessions_of(m)]
         if not ours:
             raise ExhibitError("invalid_input", "edits change an existing exhibit: add its exhibit_id. For a new "
                                "exhibit, send the whole page in html or html_file.")
@@ -113,10 +113,10 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
         if (isinstance(inputs.get("html"), str) and inputs["html"].strip()) or inputs.get("html_file"):
             raise ExhibitError("invalid_input", "Send either edits (small changes to the latest version) or the "
                                "whole page (html or html_file), not both.")
-        page = store.apply_edits(store.exhibit_html(inputs["exhibit_id"], None)[0], edits)
+        page = exhibits.apply_edits(exhibits.exhibit_html(inputs["exhibit_id"], None)[0], edits)
     else:
         page = (inputs.get("html") if isinstance(inputs.get("html"), str) and inputs.get("html").strip()
-                else (store.read_html_file(inputs.get("html_file")) if inputs.get("html_file") else inputs.get("html")))
+                else (exhibits.read_html_file(inputs.get("html_file")) if inputs.get("html_file") else inputs.get("html")))
     if not (isinstance(page, str) and page.strip()):
         # Say exactly what the call had: models that drop html_file keep insisting they sent it.
         sent = ", ".join(k for k, v in inputs.items() if v not in (None, "", [], {})) or "nothing"
@@ -134,46 +134,41 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
             "write_file), or, to change an existing exhibit, exhibit_id with edits ([{old, new}]). All are listed "
             "in this tool's parameters. Don't paste the HTML into the chat.",
         )
-    before = None
-    if inputs.get("exhibit_id"):
-        try:
-            before = (store.exhibit_dir(inputs["exhibit_id"]) / "meta.json").read_bytes()
-        except OSError:
-            pass
+    existing = bool(inputs.get("exhibit_id"))
     picked = _FIRST_VIEW.get(session_id or "")
     first_view = picked[1] if picked and time.monotonic() - picked[0] < _FIRST_VIEW_TTL else None
-    meta, version = store.save_version(
+    # Nothing is written until the page passes the check (the plugin's storage change, 2026-12-02): the version is
+    # prepared, checked and laid out in a headless browser from memory, and only then saved. A page that breaks the
+    # page rules leaves nothing behind, and show fails with what to change.
+    prepared = exhibits.prepare_version(
         inputs.get("title"), page, inputs.get("exhibit_id"), inputs.get("summary"), session_id, first_view,
     )
-    kind = store.exhibit_kind(meta)
-    # The render check runs before the page is shown: a page that breaks the page rules is taken back out
-    # (nothing is saved), and show fails with what to change. The slides and pages it makes are laid out at the
-    # same time (page awareness), for the result.
+    kind = prepared.kind
     checking = settings.exhibit_render_check_enabled()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        laying_out = pool.submit(check.outline, meta["id"], version, kind)
-        report = check.render_check(meta["id"], version)
-        outline = laying_out.result()
+        laying_out = pool.submit(check.lay_out, prepared.meta["id"], prepared.page, kind)
+        report = check.render_check(prepared.meta["id"], prepared.page)
+        laid_out, outline = laying_out.result()
     broken = notes.page_rules(report, kind) if report is not None else []
-    keys = notes.attempt_keys(inputs, meta["id"] if before is not None else None)
+    keys = notes.attempt_keys(inputs, prepared.meta["id"] if existing else None)
     if broken:
-        store.undo_version(meta["id"], version, before)
         notes.remember_refused(keys, report)
-        again = (f"Fix it: call show with exhibit_id {meta['id']} and edits ([{{old, new}}] on the latest "
+        again = (f"Fix it: call show with exhibit_id {prepared.meta['id']} and edits ([{{old, new}}] on the latest "
                  "saved version: this call saved nothing, so include its changes too), or send the fixed whole "
-                 "page if most of it changes." if before is not None
+                 "page if most of it changes." if existing
                  else "Fix the page and call show again (no exhibit_id: this exhibit wasn't created).")
         raise ExhibitError(
             "page_rules",
             "Nothing was saved or shown: the page breaks Exhibit's page rules.\n- " + "\n- ".join(broken)
             + "\n" + again)
-    if before is None:
+    meta, version = exhibits.commit_version(prepared, outline, kit.page_version() if laid_out else None)
+    if not existing:
         _FIRST_VIEW.pop(session_id or "", None)  # used: the next new exhibit gets its own pick
     block_view = _block_view(meta, kind)
     result = {
         "exhibit_id": meta["id"],
         "title": meta["title"],
-        "reference": store.reference(meta),
+        "reference": exhibits.reference(meta),
         "version": version,
         "view": block_view,
     }
@@ -205,28 +200,28 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
 def _list() -> dict[str, Any]:
     return {
         "exhibits": [
-            {"exhibit_id": m["id"], "title": m["title"], "reference": store.reference(m),
+            {"exhibit_id": m["id"], "title": m["title"], "reference": exhibits.reference(m),
              "versions": len(m["versions"]), "updated": m.get("updated"),
-             **({"session_id": m.get("session_id") or store.sessions_of(m)[0]} if store.sessions_of(m) else {})}
-            for m in store.list_exhibits()
+             **({"session_id": m.get("session_id") or exhibits.sessions_of(m)[0]} if exhibits.sessions_of(m) else {})}
+            for m in exhibits.list_exhibits()
         ]
     }
 
 
 def _read(inputs: dict[str, Any]) -> dict[str, Any]:
     exhibit_id = inputs.get("exhibit_id")
-    meta = store.load_meta(exhibit_id)
+    meta = exhibits.load_meta(exhibit_id)
     result: dict[str, Any] = {
         "exhibit_id": exhibit_id,
         "title": meta["title"],
-        "reference": store.reference(meta),
+        "reference": exhibits.reference(meta),
         "versions": len(meta["versions"]),
-        "view": store.exhibit_view(meta),
-        "data": store.read_data(exhibit_id),
-        **store.session_fields(meta),
+        "view": exhibits.exhibit_view(meta),
+        "data": exhibits.read_data(exhibit_id),
+        **exhibits.session_fields(meta),
     }
-    page, chosen = store.exhibit_html(exhibit_id, _version_input(inputs))
-    kind = store.exhibit_kind(meta, chosen)
+    page, chosen = exhibits.exhibit_html(exhibit_id, _version_input(inputs))
+    kind = exhibits.exhibit_kind(meta, chosen)
     outline = check.outline(meta["id"], chosen, kind, kept_any=True)
     if outline:
         result.update(outline)
@@ -241,14 +236,15 @@ def _read(inputs: dict[str, Any]) -> dict[str, Any]:
 def _open(inputs: dict[str, Any]) -> dict[str, Any]:
     """Show an exhibit again: the result carries the exhibit block, so the chat shows its card (no browser is opened)."""
     exhibit_id = inputs.get("exhibit_id")
-    meta = store.load_meta(exhibit_id)
-    _, chosen = store.exhibit_html(exhibit_id, _version_input(inputs))
+    meta = exhibits.load_meta(exhibit_id)
+    asked = _version_input(inputs)  # none: the version the user last picked (exhibits.selected_version)
+    _, chosen = exhibits.exhibit_html(exhibit_id, exhibits.selected_version(meta) if asked is None else asked)
     return {
         "exhibit_id": exhibit_id,
         "title": meta["title"],
-        "reference": store.reference(meta),
+        "reference": exhibits.reference(meta),
         "version": chosen,
-        "exhibit": _exhibit_block(meta, chosen, store.exhibit_kind(meta, chosen)),
+        "exhibit": _exhibit_block(meta, chosen, exhibits.exhibit_kind(meta, chosen)),
     }
 
 
@@ -262,7 +258,7 @@ def _delete(inputs: dict[str, Any]) -> dict[str, Any]:
     if many is None:
         if inputs.get("confirm") is not True:
             raise ExhibitError("confirmation_required", "Ask the user, then call again with confirm: true.")
-        store.delete_exhibit(inputs.get("exhibit_id"))
+        exhibits.delete_exhibit(inputs.get("exhibit_id"))
         return {"deleted": inputs.get("exhibit_id")}
     # Several at once: the user confirms them together in one dialog.
     if not isinstance(many, list) or not all(isinstance(x, str) for x in many) or not 1 <= len(many) <= 200:
@@ -274,8 +270,8 @@ def _delete(inputs: dict[str, Any]) -> dict[str, Any]:
     deleted, not_found = [], []
     for item in dict.fromkeys(many):
         try:
-            exhibit_id = store.resolve_exhibit_id(item)
-            store.delete_exhibit(exhibit_id)
+            exhibit_id = exhibits.resolve_exhibit_id(item)
+            exhibits.delete_exhibit(exhibit_id)
             deleted.append(exhibit_id)
         except ExhibitError:
             not_found.append(item)
@@ -304,7 +300,7 @@ def _run(inputs: dict[str, Any], session_id: str | None = None) -> dict[str, Any
     if action not in _ACTIONS:
         raise ExhibitError("invalid_input", f"action must be one of: {', '.join(_ACTIONS)}.")
     if inputs.get("exhibit_id"):
-        inputs = {**inputs, "exhibit_id": store.resolve_exhibit_id(inputs["exhibit_id"])}
+        inputs = {**inputs, "exhibit_id": exhibits.resolve_exhibit_id(inputs["exhibit_id"])}
     if action == "show":
         return _show(inputs, session_id)
     if action == "list":

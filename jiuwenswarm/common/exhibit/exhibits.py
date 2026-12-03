@@ -1,41 +1,40 @@
-"""Exhibit storage: ids, versions, edits, saved data and titles, in one folder per exhibit.
+"""Exhibits: ids, titles, versions, edits, views, pins and saved data, on top of the exhibit store.
 
-Both the AgentServer (the exhibit tool) and the Gateway (application plugin RPCs) write the same folders, so every
-write happens under a per-exhibit file lock and goes through a temporary file plus `os.replace`; reads take no lock
-and only ever see complete files. Standard library plus the repo's file lock only: no openjiuwen imports.
+Every read and write goes through `jiuwenswarm.common.exhibit.store.store` (the same functions as the Exhibit plugin's
+store, over a local or remote backend); this module keeps the rules. Both the AgentServer (the exhibit tool) and the
+Gateway (application plugin RPCs) use it; read-change-write sequences hold store.LOCK, which spans both processes.
+Standard library plus the store only: no openjiuwen imports.
+
+A new version is saved in two steps, as in the plugin since its storage change (2026-12-02): prepare_version builds it
+without writing anything, the tool checks the page, and commit_version writes it only if the check passed. A page the
+check refuses leaves nothing behind, so there is nothing to undo.
 """
 
 from __future__ import annotations
 
 import html as html_lib
 import json
-import os
 import re
 import secrets
-import shutil
-import threading
-import uuid
-from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
-import portalocker
-
-from jiuwenswarm.common.exhibit import locate
+from jiuwenswarm.common.exhibit.store import store
+from jiuwenswarm.common.exhibit.store.base import ExhibitError
 from jiuwenswarm.common.paths import get_agent_sessions_dir
 
 MAX_HTML_BYTES = 2_000_000
-MAX_DATA_BYTES = 1_000_000
+MAX_DATA_BYTES = store.MAX_DATA_BYTES
 MAX_TITLE_CHARS = 120
 MAX_KEY_CHARS = 200
 MAX_SUMMARY_CHARS = 160
 MAX_EDITS = 50
-LOCK_TIMEOUT_SECONDS = 30
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 VIEWS = ("page", "slides", "document")
-DELETED_PREFIX = ".deleted-"
-LOCKS_DIR_NAME = ".locks"
+_CODE_RE = re.compile(r"^#?([0-9a-f]{6})$")
+_CODE_IN_TEXT_RE = re.compile(r"#([0-9a-f]{6})\b")
 
 # How every fix message asks for a change: small edits on the saved version, not the whole page written out
 # again (most changes are small; a rewrite costs a minute of output). Also when the page was sent as an html_file:
@@ -45,21 +44,7 @@ EDITS_HINT = ("with edits: call show with this exhibit_id and edits: [{old, new}
               "page (send the whole page only if most of it changes; if you sent it as an html_file, don't edit or "
               "rewrite that file, send the edits instead)")
 
-
-class ExhibitError(Exception):
-    """A failure the model can act on: an error code plus a message saying what to change."""
-
-    def __init__(self, error_code: str, error: str) -> None:
-        super().__init__(error)
-        self.error_code = error_code
-        self.error = error
-
-
-# ---------------------------------------------------------------- locking and files
-
-_guards_lock = threading.Lock()
-_guards: dict[str, threading.RLock] = {}
-_depths: dict[str, int] = {}
+__all__ = ["ExhibitError"]  # re-exported: callers catch exhibits.ExhibitError
 
 
 def now() -> str:
@@ -67,96 +52,13 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def atomic_write(path: Path, text: str) -> None:
-    """Write a text file in one step: the file is either the old content or the new, never half of it."""
-    atomic_write_bytes(path, text.encode("utf-8"))
-
-
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Write a binary file in one step, through a temporary file beside it and `os.replace`."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-def exhibit_dir(exhibit_id: Any) -> Path:
-    """The folder of an exhibit id.
-
-    Args:
-        exhibit_id: An exhibit id (not a short code).
-
-    Raises:
-        ExhibitError: The value isn't a well-formed exhibit id.
-    """
-    if not isinstance(exhibit_id, str) or not locate.EXHIBIT_ID_RE.match(exhibit_id):
-        raise ExhibitError("invalid_exhibit_id", "exhibit_id must be an id returned by the exhibit tool.")
-    return locate.exhibits_root() / exhibit_id
-
-
-def _not_found(exhibit_id: Any) -> ExhibitError:
-    return ExhibitError(
-        "exhibit_not_found",
-        f"No exhibit with id {exhibit_id}. To make a new exhibit, leave exhibit_id out; "
-        "the tool creates the id. To find an existing one, use action list.",
-    )
-
-
-@contextmanager
-def exhibit_lock(exhibit_id: str) -> Iterator[None]:
-    """Hold the write lock of one exhibit, across threads and processes.
-
-    Re-entrant within a thread. The lock file lives beside the exhibit folders (not inside the folder), so the
-    folder can be renamed while the lock is held, which Windows would refuse otherwise.
-
-    Args:
-        exhibit_id: A well-formed exhibit id whose folder exists.
-
-    Raises:
-        ExhibitError: The id is malformed, or the exhibit doesn't exist.
-    """
-    folder = exhibit_dir(exhibit_id)
-    if not folder.is_dir():
-        raise _not_found(exhibit_id)
-    with _guards_lock:
-        guard = _guards.setdefault(exhibit_id, threading.RLock())
-    with guard:
-        if _depths.get(exhibit_id):  # this thread already holds the file lock
-            _depths[exhibit_id] += 1
-            try:
-                yield
-            finally:
-                _depths[exhibit_id] -= 1
-            return
-        lock_file = folder.parent / LOCKS_DIR_NAME / f"{exhibit_id}.lock"
-        lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with portalocker.Lock(str(lock_file), mode="a", timeout=LOCK_TIMEOUT_SECONDS):
-            _depths[exhibit_id] = 1
-            try:
-                yield
-            finally:
-                _depths.pop(exhibit_id, None)
-
-
 def load_meta(exhibit_id: Any) -> dict[str, Any]:
-    """The meta.json of an exhibit.
+    """The exhibit's record, with "versions": its versions' records, oldest first.
 
     Raises:
         ExhibitError: The id is malformed or no such exhibit exists.
     """
-    path = exhibit_dir(exhibit_id) / "meta.json"
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise _not_found(exhibit_id) from None
-
-
-def _write_meta(meta: dict[str, Any]) -> None:
-    atomic_write(exhibit_dir(meta["id"]) / "meta.json", json.dumps(meta, indent=1))
+    return store.load_meta(exhibit_id)
 
 
 # ---------------------------------------------------------------- ids and titles
@@ -172,6 +74,19 @@ def reference(meta: dict[str, Any]) -> str:
     return f"@exhibit({meta.get('title', '')} #{code(meta['id'])})"
 
 
+def find_exhibit(value: Any) -> str | None:
+    """The id of an exhibit given its id, short code ("8737fc" or "#8737fc") or a reference text, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if store.exists(text):
+        return text
+    match = _CODE_RE.match(text) or _CODE_IN_TEXT_RE.search(text)
+    # Codes are unique; for older duplicates take the most recently changed one.
+    found = store.ids_with_code(match.group(1).lower()) if match else []
+    return found[0] if found else None
+
+
 def resolve_exhibit_id(value: Any) -> Any:
     """Accept a full id, a short code ("8737fc" or "#8737fc") or a whole @exhibit(...) reference.
 
@@ -180,17 +95,15 @@ def resolve_exhibit_id(value: Any) -> Any:
     """
     if not isinstance(value, str):
         return value
-    folder = locate.exhibit_folder(value)
-    return folder.name if folder else value.strip()
+    return find_exhibit(value) or value.strip()
 
 
 def new_exhibit_id(title: str) -> str:
     """A new id: the title as a slug plus a random six-character code that no other exhibit uses."""
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-") or "exhibit"
-    root = locate.exhibits_root()
     while True:
         random_code = secrets.token_hex(3)
-        if not (root.is_dir() and any(root.glob(f"*-{random_code}"))):
+        if not store.code_in_use(random_code):
             return f"{slug}-{random_code}"
 
 
@@ -300,27 +213,15 @@ def page_kind(page: str) -> str:
     return found.group(1).lower() if found else ""
 
 
-def check_preset(meta: dict[str, Any] | None, html: str) -> str:
-    """The kind of page a new version is: 'freeform', or an old preset's kind when the page still carries its tag.
-
-    Nothing is refused: there's no format to keep any more, only the view the exhibit is shown in.
-    """
-    return page_kind(html) or "freeform"
-
-
 def view_for_kind(kind: str) -> str:
     """The view an exhibit of this kind opens in."""
     return {"slides": "slides", "document": "document"}.get(kind, "page")
 
 
 def exhibit_view(meta: dict[str, Any]) -> str:
-    """The view an exhibit opens in ("page", "slides" or "document"): the last one it was shown in.
-
-    The viewer's last view is kept in ui.json; meta.json's view is the one the exhibit was made with.
-    """
-    view = read_ui(meta["id"]).get("view") if isinstance(meta.get("id"), str) else None
-    if view not in VIEWS:
-        view = meta.get("view")
+    """The view an exhibit opens in ("page", "slides" or "document"): the last one it was shown in, or for a new
+    exhibit the one picked in the format question."""
+    view = meta.get("view")
     return view if view in VIEWS else "page"
 
 
@@ -336,17 +237,15 @@ def exhibit_kind(meta: dict[str, Any], version: int | None = None) -> str:
     if entry and entry.get("preset") in ("document", "slides", "charts", "freeform", "exhibit"):
         return "freeform" if entry["preset"] == "exhibit" else entry["preset"]
     try:
-        path = exhibit_dir(meta["id"]) / f"v{number}.html"
-        stamp = path.stat().st_mtime
-        cached = _kind_cache.get(str(path))
-        if cached and cached[0] == stamp:
-            return cached[1]
-        with open(path, "rb") as handle:
-            head = handle.read(32_768).decode("utf-8", "ignore")
-    except (OSError, ExhibitError):
+        stamp, head = store.version_head(meta["id"], number, 32_768)
+    except (OSError, ExhibitError, KeyError):
         return "freeform"
+    cache_key = f"{meta['id']}|{number}"
+    cached = _kind_cache.get(cache_key)
+    if cached and cached[0] == stamp:
+        return cached[1]
     kind = page_kind(head) or "freeform"
-    _kind_cache[str(path)] = (stamp, kind)
+    _kind_cache[cache_key] = (stamp, kind)
     return kind
 
 
@@ -358,36 +257,6 @@ def display_kind(meta: dict[str, Any], version: int | None = None) -> str:
     return {"slides": "slides", "document": "document"}.get(exhibit_view(meta), "freeform")
 
 
-# ---------------------------------------------------------------- UI state (ui.json)
-# What the viewer and the gallery remember about an exhibit: the last view and when it was pinned. Kept apart from
-# meta.json, which the tool writes, so the AgentServer and the Gateway mostly write different files.
-
-UI_FILE = "ui.json"
-
-
-def read_ui(exhibit_id: Any) -> dict[str, Any]:
-    """An exhibit's UI state, or an empty dict when it has none or the id is malformed."""
-    if not isinstance(exhibit_id, str) or not locate.EXHIBIT_ID_RE.match(exhibit_id):
-        return {}
-    state = locate.load_json(locate.exhibits_root() / exhibit_id / UI_FILE)
-    return state if isinstance(state, dict) else {}
-
-
-def _update_ui(exhibit_id: Any, changes: dict[str, Any]) -> dict[str, Any]:
-    """Apply changes to an exhibit's ui.json (a None value removes the key); returns the new state.
-
-    Raises:
-        ExhibitError: The exhibit doesn't exist.
-    """
-    with exhibit_lock(exhibit_id):
-        meta = load_meta(exhibit_id)
-        state = read_ui(meta["id"])
-        updated = {k: v for k, v in {**state, **changes}.items() if v is not None}
-        if updated != state:
-            atomic_write(exhibit_dir(meta["id"]) / UI_FILE, json.dumps(updated))
-        return updated
-
-
 def set_view(exhibit_id: Any, view: Any) -> str:
     """Remember the view an exhibit opens in.
 
@@ -396,28 +265,79 @@ def set_view(exhibit_id: Any, view: Any) -> str:
     """
     if view not in VIEWS:
         raise ExhibitError("invalid_view", "view must be page, slides or document.")
-    _update_ui(exhibit_id, {"view": view})
+    with store.LOCK:
+        meta = load_meta(exhibit_id)
+        if meta.get("view") != view:
+            meta["view"] = view
+            store.save_meta(meta)
     return view
+
+
+# ---------------------------------------------------------------- the selected version
+# The version the user last picked in the viewer (the plugin's 2026-12-02 change: the viewer and the gallery picture
+# always showed the latest). Kept in the exhibit's record; a new version is selected when it's saved. The viewer opens
+# it and the gallery pictures it; the agent still reads and edits the latest.
+
+
+def selected_version(meta: dict[str, Any]) -> int:
+    """The version the viewer opens and the gallery pictures: the one last picked, else the latest."""
+    latest = len(meta.get("versions") or [])
+    selected = meta.get("selected_version")
+    if isinstance(selected, int) and not isinstance(selected, bool) and 1 <= selected <= latest:
+        return selected
+    return latest
+
+
+def select_version(exhibit_id: Any, version: Any) -> int:
+    """Remember the version the user picked.
+
+    Raises:
+        ExhibitError: The exhibit doesn't exist, or the version is out of range.
+    """
+    with store.LOCK:
+        meta = load_meta(exhibit_id)
+        latest = len(meta["versions"])
+        if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= latest:
+            raise ExhibitError("invalid_version", f"version must be between 1 and {latest}.")
+        if selected_version(meta) != version:
+            meta["selected_version"] = version
+            store.save_meta(meta)
+    return version
+
+
+# ---------------------------------------------------------------- pins (gallery.json)
+
+
+def pinned_ids() -> list[str]:
+    """Pinned exhibits, earliest pinned first."""
+    ids = store.load_gallery().get("pinned")
+    if not isinstance(ids, list):
+        return []
+    return [i for i in ids if isinstance(i, str) and store.exists(i)]
 
 
 def is_pinned(exhibit_id: Any) -> bool:
     """Whether the exhibit is pinned to the top of the gallery."""
-    return isinstance(read_ui(exhibit_id).get("pinned_at"), str)
+    return exhibit_id in pinned_ids()
 
 
 def set_pinned(exhibit_id: Any, pinned: bool) -> bool:
-    """Pin an exhibit to the top of the gallery, or unpin it. Pinning again keeps its first pin time.
+    """Pin an exhibit to the top of the gallery, or unpin it. Pinning again keeps its place.
 
     Raises:
         ExhibitError: The exhibit doesn't exist.
     """
-    if pinned:
-        if is_pinned(exhibit_id):
-            load_meta(exhibit_id)
-            return True
-        _update_ui(exhibit_id, {"pinned_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")})
-    else:
-        _update_ui(exhibit_id, {"pinned_at": None})
+    load_meta(exhibit_id)
+    with store.LOCK:
+        state = store.load_gallery()
+        pins = [i for i in state.get("pinned") or [] if isinstance(i, str) and store.exists(i)]
+        if pinned and exhibit_id not in pins:
+            pins.append(exhibit_id)  # newly pinned goes last: earliest pinned stays at the top
+        elif not pinned:
+            pins = [i for i in pins if i != exhibit_id]
+        if pins != state.get("pinned"):
+            state["pinned"] = pins
+            store.save_gallery(state)
     return pinned
 
 
@@ -446,31 +366,25 @@ def derive_summary(html: str, title: str) -> str:
     return ""
 
 
-def _write_version(
-    meta: dict[str, Any], html: str, kind: str, summary: Any, session_id: str | None,
-) -> tuple[dict[str, Any], int]:
-    """Add a version to an exhibit whose lock is held, and write its meta.json."""
-    if isinstance(summary, str) and summary.strip():
-        meta["summary"] = clip(summary, MAX_SUMMARY_CHARS)
-    elif not meta.get("summary"):
-        meta["summary"] = derive_summary(html, meta["title"])
-    version = len(meta["versions"]) + 1
-    folder = exhibit_dir(meta["id"])
-    atomic_write(folder / f"v{version}.html", wrap_document(html, meta["title"]))
-    meta["versions"].append(
-        {"version": version, "created": now(), "preset": kind,
-         **({"session_id": session_id} if session_id else {})}
-    )
-    meta["updated"] = now()
-    atomic_write(folder / "meta.json", json.dumps(meta, indent=1))
-    return meta, version
+@dataclass
+class PreparedVersion:
+    """A version as it would be saved, before anything is written (prepare_version)."""
+
+    meta: dict[str, Any]  # the exhibit's record with this version added, as it will be after commit
+    version: int  # its number, if no other version is saved first
+    page: str  # the page as saved: a whole HTML document
+    new: bool  # the version creates the exhibit
+    kind: str  # freeform, or an old preset's kind
+    changes: dict[str, Any] = field(default_factory=dict)  # record fields this version sets on an existing exhibit
 
 
-def save_version(
+def prepare_version(
     title: Any, html: Any, exhibit_id: Any = None, summary: Any = None, session_id: str | None = None,
     first_view: str | None = None,
-) -> tuple[dict[str, Any], int]:
-    """Save a page as a new exhibit, or as the next version of an existing one.
+) -> PreparedVersion:
+    """A page as a new exhibit, or as the next version of an existing one, ready to check and then commit.
+
+    Nothing is written. The id of a new exhibit is chosen here, so the check can use it.
 
     Args:
         title: The title; required for a new exhibit, a new title renames an existing one.
@@ -479,9 +393,6 @@ def save_version(
         summary: One line saying what the exhibit shows; derived from the page when missing.
         session_id: The chat session that made this version.
         first_view: For a new exhibit, the view it opens in (page, slides or document).
-
-    Returns:
-        The exhibit's meta and the number of the version written.
 
     Raises:
         ExhibitError: The page is empty or too large, the title is missing, the exhibit doesn't exist, or the page
@@ -499,104 +410,127 @@ def save_version(
             "too_large", f"The page is over {MAX_HTML_BYTES // 1_000_000} MB. Make it smaller (fewer or smaller "
             "inline images, less repeated markup) and send it again."
         )
+    kind = page_kind(html) or "freeform"  # an old preset's kind if the page still has its tag
+    changes: dict[str, Any] = {}
     if exhibit_id:
-        with exhibit_lock(exhibit_id):
-            meta = load_meta(exhibit_id)
-            kind = check_preset(meta, html)
-            if "view" not in meta:  # made before 0.4.1: open in its old format's view
-                meta["view"] = view_for_kind(exhibit_kind(meta))
-            # The same page again: agents meaning to change an exhibit re-sent its unchanged file, up to 4 times
-            # in a turn, and each call saved a copy and reported success. Nothing is saved, and the agent is told
-            # its change didn't arrive.
-            latest = len(meta["versions"])
-            renamed = isinstance(title, str) and title.strip() and title.strip() != meta.get("title")
-            if latest and not renamed:
-                try:
-                    same = (exhibit_dir(meta["id"]) / f"v{latest}.html").read_text(encoding="utf-8") \
-                        == wrap_document(html, meta["title"])
-                except OSError:
-                    same = False
-                if same:
-                    raise ExhibitError(
-                        "no_change",
-                        f"Nothing was saved: this page is exactly version {latest}, the latest, so the change you "
-                        "meant didn't reach it (an html_file you haven't changed since, or edits left out of the "
-                        "call). Send show with this exhibit_id and edits: [{old, new}] for the change, or the "
-                        "changed page. If the exhibit is already as it should be, there's nothing to send.")
-            if isinstance(title, str) and title.strip():
-                meta["title"] = unique_title(title, exclude_id=meta["id"])
-            return _write_version(meta, html, kind, summary, session_id)
-    if not isinstance(title, str) or not title.strip():
-        raise ExhibitError(
-            "invalid_input", "A new exhibit needs a title. Add a short, specific title and send it again."
-        )
-    title = unique_title(title)
-    meta = {"id": new_exhibit_id(title), "title": title, "created": now(), "versions": [],
-            "view": first_view if first_view in VIEWS else "page"}
-    if session_id:
-        meta["session_id"] = session_id
-    # The folder is made before the lock is taken (the lock needs it); a folder with no meta.json yet is invisible
-    # to list and lookup, which only see folders that have one.
-    exhibit_dir(meta["id"]).mkdir(parents=True, exist_ok=True)
-    try:
-        with exhibit_lock(meta["id"]):
-            return _write_version(meta, html, check_preset(None, html), summary, session_id)
-    except BaseException:
-        shutil.rmtree(exhibit_dir(meta["id"]), ignore_errors=True)
-        raise
+        meta = load_meta(exhibit_id)
+        if "view" not in meta:  # made before 0.4.1: open in its old format's view
+            changes["view"] = view_for_kind(exhibit_kind(meta))
+        # The same page again: agents meaning to change an exhibit re-sent its unchanged file, up to 4 times
+        # in a turn, and each call saved a copy and reported success. Nothing is saved, and the agent is told
+        # its change didn't arrive.
+        latest = len(meta["versions"])
+        renamed = isinstance(title, str) and title.strip() and title.strip() != meta.get("title")
+        if latest and not renamed:
+            try:
+                same = store.load_exhibit_html(meta["id"], latest) == wrap_document(html, meta["title"])
+            except OSError:
+                same = False
+            if same:
+                raise ExhibitError(
+                    "no_change",
+                    f"Nothing was saved: this page is exactly version {latest}, the latest, so the change you "
+                    "meant didn't reach it (an html_file you haven't changed since, or edits left out of the "
+                    "call). Send show with this exhibit_id and edits: [{old, new}] for the change, or the "
+                    "changed page. If the exhibit is already as it should be, there's nothing to send.")
+        if renamed:
+            changes["title"] = unique_title(title, exclude_id=meta["id"])
+        new = False
+    else:
+        if not isinstance(title, str) or not title.strip():
+            raise ExhibitError(
+                "invalid_input", "A new exhibit needs a title. Add a short, specific title and send it again."
+            )
+        title = unique_title(title)
+        meta = {"id": new_exhibit_id(title), "title": title, "created": now(), "versions": [],
+                "view": first_view if first_view in VIEWS else "page"}
+        if session_id:
+            meta["session_id"] = session_id
+        new = True
+    meta = {**meta, **changes}
+    if isinstance(summary, str) and summary.strip():
+        changes["summary"] = clip(summary, MAX_SUMMARY_CHARS)
+    elif not meta.get("summary"):
+        changes["summary"] = derive_summary(html, meta["title"])
+    changes["updated"] = now()
+    meta.update(changes)
+    version = len(meta["versions"]) + 1
+    meta["versions"] = [*meta["versions"], {"version": version, "created": now(), "preset": kind,
+                                            **({"session_id": session_id} if session_id else {})}]
+    meta["selected_version"] = version  # the new version is shown (selected_version)
+    return PreparedVersion(meta=meta, version=version, page=wrap_document(html, meta["title"]), new=new,
+                           kind=kind, changes=changes)
 
 
-def undo_version(exhibit_id: str, version: int, meta_before: bytes | None) -> None:
-    """Take a version back out after show refused it.
+def commit_version(prepared: PreparedVersion, outline: dict[str, Any] | None = None,
+                   build: str | None = None) -> tuple[dict[str, Any], int]:
+    """Save a prepared version that passed the check: its page, the exhibit's record and, if it was laid out, its
+    outline.
 
-    The page file goes, and so does the whole exhibit when this version created it; otherwise meta.json goes
-    back to what it was (title included).
+    If another version of the exhibit was saved while this one was checked, this one goes after it, and changes to
+    the record made meanwhile (a rename in the viewer, a picked view) are kept: only the fields this version sets
+    change.
 
     Args:
-        exhibit_id: The exhibit the version was added to.
-        version: The number of the version to remove.
-        meta_before: The exhibit's meta.json bytes from before the version was saved; None when the version
-            created the exhibit.
+        prepared: From prepare_version.
+        outline: The version's outline, when the check laid it out ({"slides", "pages"}, or None for one that failed).
+        build: The kit build the outline was laid out with; no outline is kept without it.
+
+    Returns:
+        The exhibit's record and the number the version was saved as.
+
+    Raises:
+        ExhibitError: The exhibit was deleted while the version was checked.
     """
-    with exhibit_lock(exhibit_id):
-        folder = exhibit_dir(exhibit_id)
-        if meta_before is None:
-            shutil.rmtree(folder, ignore_errors=True)
-            return
-        for name in (f"v{version}.html", f"outline-v{version}.json"):  # the next version reuses the number
-            (folder / name).unlink(missing_ok=True)
-        atomic_write_bytes(folder / "meta.json", meta_before)
+    record = prepared.meta["versions"][-1]
+    with store.LOCK:
+        if prepared.new:
+            store.save_new_exhibit(prepared.meta, prepared.page)
+            version = prepared.version
+        else:
+            fresh = load_meta(prepared.meta["id"])
+            version = len(fresh["versions"]) + 1
+            store.save_new_exhibit_html(fresh["id"], version, prepared.page, {**record, "version": version})
+            fresh.update(prepared.changes)
+            fresh["selected_version"] = version
+            store.save_meta(fresh)
+        if build is not None:
+            try:
+                store.save_new_exhibit_outline(prepared.meta["id"], version, {"build": build, "outline": outline})
+            except OSError:
+                pass
+        return load_meta(prepared.meta["id"]), version
+
+
+def save_version(
+    title: Any, html: Any, exhibit_id: Any = None, summary: Any = None, session_id: str | None = None,
+    first_view: str | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Save a page as a new exhibit, or as the next version of an existing one, without a page check.
+
+    prepare_version then commit_version; see prepare_version for the arguments and errors.
+    """
+    return commit_version(prepare_version(title, html, exhibit_id, summary, session_id, first_view))
 
 
 def list_exhibits() -> list[dict[str, Any]]:
-    """The meta of every exhibit, newest first."""
-    root = locate.exhibits_root()
-    exhibits = []
-    if root.is_dir():
-        for folder in root.iterdir():
-            if folder.name.startswith("."):  # the locks folder, and exhibits being deleted
-                continue
-            meta = locate.load_json(folder / "meta.json")
-            if isinstance(meta, dict):
-                exhibits.append(meta)
-    exhibits.sort(key=lambda m: m.get("created", ""), reverse=True)
-    return exhibits
+    """The record of every exhibit, newest first."""
+    return store.list_metas()
 
 
-def gallery_entries(query: str | None = None) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Every exhibit's meta and UI state in gallery order, optionally only those whose title or summary match.
+def gallery_entries(query: str | None = None) -> list[tuple[dict[str, Any], bool]]:
+    """Every exhibit's record and whether it is pinned, in gallery order, optionally only those whose title or summary
+    match.
 
     Pinned exhibits come first, earliest pinned at the top; the rest follow, newest first. A query matches a
     case-insensitive substring of the title or the summary.
     """
     needle = query.casefold().strip() if query else ""
-    entries = []
-    for meta in list_exhibits():
-        if needle and needle not in f"{meta.get('title', '')} {meta.get('summary') or ''}".casefold():
-            continue
-        entries.append((meta, read_ui(meta.get("id"))))
-    pinned = sorted((e for e in entries if isinstance(e[1].get("pinned_at"), str)), key=lambda e: e[1]["pinned_at"])
-    return pinned + [e for e in entries if not isinstance(e[1].get("pinned_at"), str)]
+    metas = [m for m in list_exhibits()
+             if not needle or needle in f"{m.get('title', '')} {m.get('summary') or ''}".casefold()]
+    order = {exhibit_id: n for n, exhibit_id in enumerate(pinned_ids())}
+    pinned = sorted((m for m in metas if m["id"] in order), key=lambda m: order[m["id"]])
+    return [(m, True) for m in pinned] + [(m, False) for m in metas if m["id"] not in order]
 
 
 def _snippet(text: str, at: int, width: int = 160) -> str:
@@ -686,7 +620,30 @@ def exhibit_html(exhibit_id: str, version: int | None) -> tuple[str, int]:
     chosen = latest if version is None else version
     if not isinstance(chosen, int) or not 1 <= chosen <= latest:
         raise ExhibitError("invalid_version", f"version must be between 1 and {latest}.")
-    return (exhibit_dir(exhibit_id) / f"v{chosen}.html").read_text(encoding="utf-8"), chosen
+    try:
+        return store.load_exhibit_html(meta["id"], chosen), chosen
+    except OSError:
+        raise ExhibitError("version_not_found", f"Version {chosen} of {meta['id']} can't be read.") from None
+
+
+# ---------------------------------------------------------------- outlines
+
+
+def load_outline(exhibit_id: str, version: int) -> dict[str, Any] | None:
+    """The outline kept with a version ({"build", "outline"}), or None when there is none."""
+    try:
+        kept = store.load_exhibit_outline(exhibit_id, version)
+    except (OSError, ExhibitError):
+        return None
+    return kept if isinstance(kept, dict) else None
+
+
+def keep_outline(exhibit_id: str, version: int, build: str, outline: dict[str, Any] | None) -> None:
+    """Keep an outline laid out for a version that had none (read fills one in)."""
+    try:
+        store.save_new_exhibit_outline(exhibit_id, version, {"build": build, "outline": outline})
+    except (OSError, ExhibitError):
+        pass
 
 
 # ---------------------------------------------------------------- saved data, titles, deletion
@@ -695,10 +652,14 @@ def exhibit_html(exhibit_id: str, version: int | None) -> tuple[str, int]:
 def read_data(exhibit_id: str) -> dict[str, Any]:
     """The data the exhibit's page saved through window.exhibit ({} when it saved none)."""
     load_meta(exhibit_id)
-    path = exhibit_dir(exhibit_id) / "data.json"
+    return store.load_exhibit_data(exhibit_id)
+
+
+def saved_data_or_empty(exhibit_id: Any) -> dict[str, Any]:
+    """The exhibit's saved data, or {} when there is no such exhibit yet (a page checked before it is saved)."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        return read_data(exhibit_id)
+    except ExhibitError:
         return {}
 
 
@@ -713,57 +674,41 @@ def apply_data_op(exhibit_id: str, request: Any) -> dict[str, Any]:
         The saved data after the change.
 
     Raises:
-        ExhibitError: The request is malformed, or the data would be over 1 MB.
+        ExhibitError: The request is malformed, the exhibit doesn't exist, or the data would be over 1 MB.
     """
     if not isinstance(request, dict):
         raise ExhibitError("invalid_input", "The request must be a JSON object.")
     op, key = request.get("op"), request.get("key")
     if op in ("set", "delete") and (not isinstance(key, str) or not key or len(key) > MAX_KEY_CHARS):
         raise ExhibitError("invalid_input", f"key must be a string of 1-{MAX_KEY_CHARS} characters.")
-    with exhibit_lock(exhibit_id):
-        data = read_data(exhibit_id)
-        if op == "set":
-            data[key] = request.get("value")
-        elif op == "delete":
-            data.pop(key, None)
-        elif op == "clear":
-            data = {}
-        else:
-            raise ExhibitError("invalid_input", "op must be set, delete or clear.")
-        text = json.dumps(data, ensure_ascii=False)
-        if len(text.encode("utf-8")) > MAX_DATA_BYTES:
-            raise ExhibitError("too_large", "Saved data for this exhibit would be over 1 MB.")
-        atomic_write(exhibit_dir(exhibit_id) / "data.json", text)
-        return data
+    if op not in ("set", "delete", "clear"):
+        raise ExhibitError("invalid_input", "op must be set, delete or clear.")
+    load_meta(exhibit_id)
+    return store.save_new_data(exhibit_id, op, key, request.get("value"))
 
 
 def rename_exhibit(exhibit_id: Any, title: Any) -> dict[str, Any]:
-    """Give an exhibit a new title (numbered when another exhibit has it); returns the exhibit's meta."""
+    """Give an exhibit a new title (numbered when another exhibit has it); returns the exhibit's record."""
     if not isinstance(title, str) or not title.strip():
         raise ExhibitError("invalid_input", "title must be a non-empty string.")
-    with exhibit_lock(exhibit_id):
+    with store.LOCK:
         meta = load_meta(exhibit_id)
         meta["title"] = unique_title(title, exclude_id=meta["id"])
-        _write_meta(meta)
+        store.save_meta(meta)
         return meta
 
 
 def delete_exhibit(exhibit_id: str) -> None:
-    """Delete an exhibit: its folder is renamed to .deleted-<id> inside the lock, then removed.
-
-    A reader that comes in between finds the exhibit gone rather than half deleted.
+    """Delete an exhibit and everything kept for it, and take it out of the pins.
 
     Raises:
         ExhibitError: The exhibit doesn't exist.
     """
     load_meta(exhibit_id)
-    with exhibit_lock(exhibit_id):
-        folder = exhibit_dir(exhibit_id)
-        trash = folder.with_name(DELETED_PREFIX + exhibit_id)
-        shutil.rmtree(trash, ignore_errors=True)  # left by an earlier delete that was cut short
-        try:
-            folder.rename(trash)
-        except FileNotFoundError:
-            raise _not_found(exhibit_id) from None
-    shutil.rmtree(trash, ignore_errors=True)
-    shutil.rmtree(locate.pictures_root() / exhibit_id, ignore_errors=True)  # its gallery pictures
+    with store.LOCK:
+        store.delete_exhibit(exhibit_id)
+        state = store.load_gallery()
+        pins = state.get("pinned")
+        if isinstance(pins, list) and exhibit_id in pins:
+            state["pinned"] = [i for i in pins if i != exhibit_id]
+            store.save_gallery(state)

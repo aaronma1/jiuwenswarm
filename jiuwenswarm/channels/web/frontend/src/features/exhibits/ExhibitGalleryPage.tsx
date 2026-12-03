@@ -240,18 +240,19 @@ function Thumb({
   register: (key: string, el: HTMLElement | null, exhibitId: string, version: number) => void;
   mini?: boolean;
 }) {
-  const key = pictureKey(item.exhibit_id, item.latest, dark);
+  const shown = item.selected ?? item.latest; // the version the user last picked, else the latest
+  const key = pictureKey(item.exhibit_id, shown, dark);
   const image = pictureCache.get(key);
   const ref = useCallback(
-    (el: HTMLDivElement | null) => register(key, el, item.exhibit_id, item.latest),
-    [key, item.exhibit_id, item.latest, register],
+    (el: HTMLDivElement | null) => register(key, el, item.exhibit_id, shown),
+    [key, item.exhibit_id, shown, register],
   );
   return (
     <div ref={ref} className={`exhibit-gallery__thumb${mini ? ' exhibit-gallery__thumb--mini' : ''}`}>
       {image ? (
         <img src={image} alt="" decoding="async" />
       ) : image === null && live.has(key) ? (
-        <LivePreview exhibitId={item.exhibit_id} version={item.latest} />
+        <LivePreview exhibitId={item.exhibit_id} version={shown} />
       ) : (
         <span className="exhibit-gallery__skeleton">
           <KindIcon kind={item.kind} size={mini ? 14 : 28} />

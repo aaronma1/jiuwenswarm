@@ -19,6 +19,8 @@ export interface ExhibitMeta {
   view: ExhibitView;
   versions: ExhibitVersionInfo[];
   latest: number;
+  /** The version the viewer opens: the one the user last picked, else the latest. */
+  selected?: number;
 }
 
 /** What the viewer's Export menu can offer: files made on the gateway, and a PNG the page draws of itself. */
@@ -114,7 +116,7 @@ export function exhibitData(params: ExhibitDataParams): Promise<{ value?: unknow
 
 export function updateExhibit(
   exhibitId: string,
-  patch: { view?: ExhibitView; title?: string; pinned?: boolean },
+  patch: { view?: ExhibitView; title?: string; pinned?: boolean; selected?: number },
 ): Promise<ExhibitMeta & { pinned: boolean }> {
   return webRequest<ExhibitMeta & { pinned: boolean }>('exhibit.update', { exhibit_id: exhibitId, ...patch }, REQUEST_OPTIONS);
 }
@@ -130,6 +132,8 @@ export interface ExhibitSummary {
   created_at: string;
   updated_at: string;
   latest: number;
+  /** The version the gallery pictures: the one the user last picked, else the latest. */
+  selected?: number;
   pinned: boolean;
 }
 

@@ -250,12 +250,12 @@ Gateway RPCs (WebSocket, called with `webRequest`):
 
 | Method | Input | Success | Failure |
 | --- | --- | --- | --- |
-| `exhibit.list` | `{query?, offset?, limit?}` (limit 1–500, default 100) | `{exhibits, total, offset}`: id, title, summary, kind, created/updated, latest version, pinned; pinned first (earliest pinned at the top), then newest first | Invalid arguments |
-| `exhibit.get` | `{exhibit_id}` | Metadata and version list | `exhibit_not_found` |
-| `exhibit.page` | `{exhibit_id, version?, view, lib_base, thumbnail?, lang?}` | Page HTML with kit references added, `items` (the page draws its own item buttons) and `exports` (the formats the Export menu offers in this view); `lang` labels the item buttons; `thumbnail: true` gives the gallery's live preview (a calm copy of the page view on a copy of the saved data, keeping nothing it writes) | `exhibit_not_found` |
+| `exhibit.list` | `{query?, offset?, limit?}` (limit 1–500, default 100) | `{exhibits, total, offset}`: id, title, summary, kind, created/updated, latest version, selected version, pinned; pinned first (earliest pinned at the top), then newest first | Invalid arguments |
+| `exhibit.get` | `{exhibit_id}` | Metadata, version list and `selected` (the version the viewer opens: the one last picked, else the latest) | `exhibit_not_found` |
+| `exhibit.page` | `{exhibit_id, version?, view, lib_base, thumbnail?, lang?}` (no version: the selected one) | Page HTML with kit references added, `items` (the page draws its own item buttons) and `exports` (the formats the Export menu offers in this view); `lang` labels the item buttons; `thumbnail: true` gives the gallery's live preview (a calm copy of the page view on a copy of the saved data, keeping nothing it writes) | `exhibit_not_found` |
 | `exhibit.picture` | `{exhibit_id, version?, dark?}` | `{version, image, current}`: the gallery picture as a PNG data URL, `image: null` when none can be made (no browser), `current: false` for an older picture shown while a new one is made | `exhibit_not_found`, `version_not_found` |
 | `exhibit.data` | `{exhibit_id, op: get|set|remove|all|clear, key?, value?}` | Result value | `data_too_large` (1 MB per exhibit) |
-| `exhibit.update` | `{exhibit_id, title?, view?, pinned?}` | New metadata | Invalid arguments |
+| `exhibit.update` | `{exhibit_id, title?, view?, pinned?, selected?}` (`selected`: the version the viewer shows) | New metadata | Invalid arguments |
 | `exhibit.delete` | `{exhibit_ids}` (1–100) | `{deleted, missing}` | Invalid arguments |
 | `exhibit.export` | `{exhibit_id, version?, format: html|pdf|md|md-zip, view?, item?, item_name?}` | `{file_name, mime_type, content_base64}`, up to 32 MiB (the download-token route proxies to the AgentServer, which doesn't have the gateway's file). PNG is drawn by the page itself (`exhibit-snapshot`) | `invalid_params`, `exhibit_not_found`, `no_browser` (the viewer falls back to the page's print dialog), `export_timeout`, `export_failed` |
 
@@ -268,15 +268,26 @@ postMessage between page and shell: the page's `window.exhibit.get/set/remove/al
 
 ### 5.5 Data and ownership
 
+Every read and write goes through one set of storage functions, `jiuwenswarm/common/exhibit/store/store.py`: the same
+contract as the Exhibit plugin's store (jwswarm-plugin-exhibit `plugin/exhibit/store/`), over a local backend
+(`store_local.py`, files under the tenant's workspace root) or a remote one (`store_remote.py`, the database API, not
+written yet; each function names the request it maps to). The rules (ids, titles, version numbers, the page check) stay
+in `jiuwenswarm/common/exhibit/exhibits.py`; a backend only reads and writes. The layout below is the local backend's,
+and the remote API's paths are the same:
+
 | Data | Authoritative location | Written by |
 | --- | --- | --- |
-| Page versions | `exhibits/<id>/v<n>.html` | Tool (AgentServer) |
-| Title, version list, source session, first view | `exhibits/<id>/meta.json` | Tool; renames by the gateway |
-| UI state (pin time, last view) | `exhibits/<id>/ui.json` (meta.json keeps the view the exhibit was made with) | Gateway |
+| Exhibit record: title, summary, view (the last one shown), selected version, source session | `exhibits/<id>/meta.json` | Tool; view, rename and selected version by the gateway |
+| Page versions, each created once and never replaced | `exhibits/<id>/versions/<n>/page.html` | Tool (AgentServer) |
+| Version record: number, created, kind, session | `exhibits/<id>/versions/<n>/meta.json` | Tool |
+| Version outline (slides and pages, with the kit build) | `exhibits/<id>/versions/<n>/outline.json` | Tool |
 | User's saved data | `exhibits/<id>/data.json` | Gateway; the tool only reads |
-| Gallery pictures | `<data root>/cache/exhibits/pictures/<id>/v<n>-<light|dark>-<kit hash>.png`, rebuildable; removed with the exhibit | Gateway |
+| Gallery picture, one per colour scheme, of the selected version | `exhibits/<id>/picture-v<n>-<light|dark>-<kit hash>.png`, rebuildable; removed with the exhibit | Gateway |
+| Pins, earliest pinned first | `exhibits/gallery.json` | Gateway |
 
-UI state is split into `ui.json` so the two processes mostly write different files.
+Exhibits saved by the first built-in release (`v<n>.html`, `outline-v<n>.json`, a versions list in `meta.json`,
+`ui.json` per exhibit, pictures under the data root's cache) are converted to this layout the first time a process opens
+the root, each copied to `exhibits/.backup-old-layout/<id>/` first; old cache pictures are made again on demand.
 
 ### 5.6 Main flow (new exhibit)
 
@@ -291,7 +302,7 @@ sequenceDiagram
     R-->>U: Interrupt: choose how to open
     U-->>R: Document / Slides / Freeform / None of the above
     R->>T: Resume (with the chosen view)
-    T->>T: Save v1, page check
+    T->>T: Page check, then save v1
     T-->>M: Text result (with check feedback)
     T-->>U: exhibit block → chat card
     U->>G: exhibit.page (user clicks the card)
@@ -299,7 +310,9 @@ sequenceDiagram
     U->>U: Shell + sandboxed iframe
 ```
 
-When the page check refuses a page (for example a read-only table of numbers or a navigation menu), no version is saved and the model gets the reason and rewrites it. Edits to an existing exhibit are not asked about and become a new version.
+A new version is prepared in memory, checked and laid out in the headless browser, and only written if it passes
+(`exhibits.prepare_version`, then `exhibits.commit_version`). When the page check refuses a page (for example a
+read-only table of numbers or a navigation menu), nothing is written and the model gets the reason and rewrites it. Edits to an existing exhibit are not asked about and become a new version.
 
 ### 5.7 Failures, interrupts and retries
 
@@ -311,7 +324,12 @@ When the page check refuses a page (for example a read-only table of numbers or 
 
 ### 5.8 Concurrency and consistency
 
-AgentServer and the gateway can both write the same exhibit. Each exhibit has one file lock (`<id>/.lock`); every write happens inside it using a temp file plus `os.replace`. Reads don't lock and only ever see complete files. A delete first renames the folder to `.deleted-<id>` inside the lock and then cleans up; an open panel then gets `exhibit_not_found`.
+AgentServer and the gateway can both write the same exhibit. Every read-change-write holds the store lock
+(`store.LOCK`: a thread lock plus a file lock, `exhibits/.locks/store.lock`, shared by both processes); every write uses
+a temp file plus `os.replace`. Reads don't lock and only ever see complete files. A version is committed after the page
+check: if another version of the exhibit was saved meanwhile, it gets the next number, and changes made to the record
+meanwhile (a rename, a view) are kept. A delete first renames the folder to `.deleted-<id>` inside the lock and then
+cleans up; an open panel then gets `exhibit_not_found`.
 
 ### 5.9 Security
 
@@ -400,6 +418,7 @@ Phase 1 can be tested before the frontend exists: the tool still returns its tex
 | 2026-12-02 | aaron (author) | Phase 3a: Exhibits sidebar page | Implemented | Gallery pictures travel as PNG data URLs over the `exhibit.picture` RPC (no new HTTP route, same auth as the other RPCs); the gallery asks for at most 4 at a time, nearest the middle of a window 1.5× the visible height. Without a browser it shows a live preview from `exhibit.page` with `thumbnail: true`. The last view moved from meta.json to ui.json. An exhibit opens inside the page (Back returns to the list); opening it in the chat's right panel from the gallery is not offered. Revised 5.3 and 5.5 |
 | 2026-12-02 | aaron (author) | Phases 3b–3c: export and viewer tools | Implemented | Export as base64 over `exhibit.export` (see 5.3). The viewer gained Export (current view's formats only, as the plugin), Edit data panel, item buttons (labels in the UI language), Quote, mention and copy reference, slide/page thumbnails, a go-to box, more slide keys, a kept place per view, inline rename and delete. Integration beyond the plugin: Quote and mention put the text into the chat's message box (a new `chat-input-append` event on `InputArea`), or start a new chat from the Exhibits page; the frame's `color-scheme` follows the app theme |
 | 2026-12-02 | aaron (author) | Where the right-hand viewer lives | Own tab, not the artifacts tab | Exhibits are not files, so the viewer moved out of the artifacts panel into a closable `exhibit` tab of the right-hand panel (single-agent and team), like the app-market preview tab. The open exhibit is kept per conversation in sessionStorage (`features/exhibits/exhibitPanel.ts`). The artifacts panel code is back to `develop`, except the existing fix that counts a preview-registry item so session assets open. The Exhibits page now reads the list again when a tool result reports an exhibit, when the window regains focus, and every 5 s, so new exhibits appear without leaving the page |
+| 2026-12-02 | raymond | Storage on the plugin's store contract | Implemented | Storage moved to the Exhibit plugin's store (plugin-data branch): one set of functions over a local or remote backend, for the database port; per-version folders; pins in gallery.json; the last view and the selected version in meta.json (ui.json removed); pictures kept with the exhibit, one per colour scheme. show checks a version before writing it (no undo). The viewer opens the selected version and records the one it shows (`exhibit.update` `selected`); the gallery pictures it. Revised 5.5, 5.6, 5.8 |
 
 ## 11. References and hand-over
 

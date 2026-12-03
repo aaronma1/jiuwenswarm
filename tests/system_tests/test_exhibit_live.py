@@ -35,20 +35,20 @@ SKILL_PATH_SUFFIX = "capabilities/exhibit/skill.md"
 _STORE_HELPER = r"""
 import json, sys
 op = json.loads(sys.argv[1])
-from jiuwenswarm.common.exhibit import store
+from jiuwenswarm.common.exhibit import exhibits
 from jiuwenswarm.common.exhibit.locate import exhibits_root
 if op.get("install_skills"):
     from jiuwenswarm.common.utils import ensure_default_builtin_skills
     ensure_default_builtin_skills()
 for seed in op.get("seed") or []:
-    meta, _ = store.save_version(title=seed["title"], html=seed["html"], summary=seed.get("summary"),
+    meta, _ = exhibits.save_version(title=seed["title"], html=seed["html"], summary=seed.get("summary"),
                                  first_view="page")
     for html in seed.get("more_versions") or []:
-        store.save_version(title=None, html=html, exhibit_id=meta["id"])
+        exhibits.save_version(title=None, html=html, exhibit_id=meta["id"])
     for key, value in (seed.get("data") or {}).items():
-        store.apply_data_op(meta["id"], {"op": "set", "key": key, "value": value})
-exhibits = [{**m, "reference": store.reference(m), "data": store.read_data(m["id"])} for m in store.list_exhibits()]
-print("STORE_JSON " + json.dumps({"root": str(exhibits_root()), "exhibits": exhibits}))
+        exhibits.apply_data_op(meta["id"], {"op": "set", "key": key, "value": value})
+listed = [{**m, "reference": exhibits.reference(m), "data": exhibits.read_data(m["id"])} for m in exhibits.list_exhibits()]
+print("STORE_JSON " + json.dumps({"root": str(exhibits_root()), "exhibits": listed}))
 """
 
 def _notes_page(title, heading="Monthly totals", body="London gets about 615 mm a year and Seattle about 1000 mm."):
@@ -334,7 +334,7 @@ async def test_live_new_exhibit_asks_format_then_saves_it(live):
     assert [m["id"] for m in exhibits] == [block["exhibit_id"]], exhibits
     meta = exhibits[0]
     assert meta["view"] == "slides" and meta["title"] == block["title"], meta
-    page = (live.folder(block["exhibit_id"]) / f"v{block['version']}.html").read_text(encoding="utf-8")
+    page = (live.folder(block["exhibit_id"]) / "versions" / str(block["version"]) / "page.html").read_text(encoding="utf-8")
     assert "exhibit.chart(" in page, "the page draws its chart without the kit's exhibit.chart"
     assert "seattle" in page.lower() and "london" in page.lower()
 
@@ -362,8 +362,8 @@ async def test_live_edit_adds_a_version_without_asking(live):
     latest = max(v["version"] for v in meta["versions"])
     assert latest >= 2, meta
     folder = live.folder(exhibit_id)
-    assert (folder / "v1.html").read_text(encoding="utf-8").count("Monthly totals") == 1, "v1 was changed"
-    page = (folder / f"v{latest}.html").read_text(encoding="utf-8")
+    assert (folder / "versions" / "1" / "page.html").read_text(encoding="utf-8").count("Monthly totals") == 1, "v1 was changed"
+    page = (folder / "versions" / str(latest) / "page.html").read_text(encoding="utf-8")
     assert "Yearly rainfall totals" in page and "Monthly totals" not in page, page[:2000]
 
 
@@ -450,7 +450,7 @@ async def test_live_reference_edits_only_the_named_exhibit(live):
     assert len(after[other["id"]]["versions"]) == 1, "the exhibit that wasn't referenced was changed"
     latest = max(v["version"] for v in after[target["id"]]["versions"])
     assert latest >= 2, after[target["id"]]
-    page = (live.folder(target["id"]) / f"v{latest}.html").read_text(encoding="utf-8")
+    page = (live.folder(target["id"]) / "versions" / str(latest) / "page.html").read_text(encoding="utf-8")
     assert "Yearly totals" in page and "Monthly totals" not in page
 
 

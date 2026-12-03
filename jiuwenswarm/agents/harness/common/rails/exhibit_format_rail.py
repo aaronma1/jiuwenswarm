@@ -47,7 +47,7 @@ from openjiuwen.harness.rails.interrupt.ask_user_rail import AskUserPayload, Ask
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_disposition import CANCELLED, SKIPPED, normalize_disposition_text
-from jiuwenswarm.common.exhibit.locate import exhibit_folder, load_json
+from jiuwenswarm.common.exhibit import exhibits
 from jiuwenswarm.common.i18n import t
 
 _TOOL_NAME = "exhibit"
@@ -350,28 +350,38 @@ _REF_RE = re.compile(
 )
 
 
+def _exhibit_meta(value: Any) -> dict[str, Any] | None:
+    """The record of an exhibit (with its versions) given its id, short code ("8737fc"/"#8737fc") or a reference,
+    or None if there's no such exhibit."""
+    exhibit_id = exhibits.find_exhibit(value)
+    if exhibit_id is None:
+        return None
+    try:
+        return exhibits.load_meta(exhibit_id)
+    except exhibits.ExhibitError:
+        return None
+
+
 def _is_latest_version(exhibit_id: Any, path: str) -> bool:
     """Whether a saved page file is, unchanged, the latest version of the exhibit (whitespace at the ends aside)."""
-    folder = exhibit_folder(exhibit_id)
-    meta = load_json(folder / "meta.json") if folder else None
-    count = len(meta.get("versions") or []) if isinstance(meta, dict) else 0
+    meta = _exhibit_meta(exhibit_id)
+    count = len(meta.get("versions") or []) if meta else 0
     if not count:
         return False
     try:
         return (Path(path).read_text(encoding="utf-8").strip()
-                == (folder / f"v{count}.html").read_text(encoding="utf-8").strip())
-    except OSError:
+                == exhibits.exhibit_html(meta["id"], count)[0].strip())
+    except (OSError, exhibits.ExhibitError):
         return False
 
 
 def _exhibit_title(exhibit_id: Any) -> str | None:
     """The exhibit's title from its saved metadata, or None if there's no such exhibit."""
-    folder = exhibit_folder(exhibit_id)
-    meta = load_json(folder / "meta.json") if folder else None
-    if not isinstance(meta, dict):
+    meta = _exhibit_meta(exhibit_id)
+    if meta is None:
         return None
     title = meta.get("title")
-    return title if isinstance(title, str) and title else folder.name
+    return title if isinstance(title, str) and title else meta["id"]
 
 
 def _find_references(text: Any) -> list[dict[str, Any]]:
@@ -404,9 +414,8 @@ def _made_in(meta: dict[str, Any]) -> list[str]:
 
 
 def _describe_reference(ref: dict[str, Any]) -> str:
-    folder = exhibit_folder(ref["code"])
-    meta = load_json(folder / "meta.json") if folder else None
-    if not isinstance(meta, dict):
+    meta = _exhibit_meta(ref["code"])
+    if meta is None:
         named = f' ("{ref["name"]}")' if ref.get("name") else ""
         return (f"- #{ref['code']}{named}: no exhibit has this code any more (it may have been deleted). "
                 "Tell the user instead of guessing which exhibit they meant.")
@@ -419,12 +428,12 @@ def _describe_reference(ref: dict[str, Any]) -> str:
     if meta.get("summary"):
         lines.append(f"  Summary: {json.dumps(meta['summary'], ensure_ascii=False)}")
     for where in ref.get("where") or []:
-        lines.append(_where_line(folder, where, ref.get("version") or versions))
+        lines.append(_where_line(meta["id"], where, ref.get("version") or versions))
     sessions = _made_in(meta)
     if sessions:
         later = f" (later versions also in {', '.join(sessions[1:])})" if len(sessions) > 1 else ""
         lines.append(f"  Made in chat session {sessions[0]}{later}; exhibit read gives the path of its saved history.")
-    data = load_json(folder / "data.json")
+    data = exhibits.saved_data_or_empty(meta["id"])
     if data:
         text = json.dumps(data, ensure_ascii=False)
         if len(text) > _MAX_REF_DATA_CHARS:
@@ -433,12 +442,12 @@ def _describe_reference(ref: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _where_line(folder: Path, where: tuple[str, int] | list, version: int) -> str:
+def _where_line(exhibit_id: str, where: tuple[str, int] | list, version: int) -> str:
     """What is on the slide or page a reference points at, from the outline show and read keep with the version."""
     kind, n = where
     plural = "slides" if kind == "slide" else "pages"
     line = f"  The user pointed at {kind} {n} (as the {'Slides' if kind == 'slide' else 'Document'} view lays the exhibit out)"
-    kept = load_json(folder / f"outline-v{version}.json")
+    kept = exhibits.load_outline(exhibit_id, version)
     outline = kept.get("outline") if isinstance(kept, dict) else None
     entries = outline.get(plural) if isinstance(outline, dict) else None
     entry = next((e for e in entries if isinstance(e, dict) and e.get(kind) == n), None) if isinstance(entries, list) else None

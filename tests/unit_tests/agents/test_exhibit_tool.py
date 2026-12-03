@@ -13,7 +13,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities impor
 from jiuwenswarm.agents.harness.common.tools import exhibit_tool as tool_module
 from jiuwenswarm.agents.harness.common.tools.builtin_tool_registry import _extract_specs_from_file
 from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import discovery_metadata
-from jiuwenswarm.common.exhibit import check, locate, notes, settings, store
+from jiuwenswarm.common.exhibit import check, exhibits, locate, notes, settings
 
 LEGACY_PRESETS = Path(__file__).resolve().parents[1] / "common" / "exhibit" / "fixtures" / "legacy-presets"
 CHART = '<div id="c"></div><script>exhibit.chart("#c", {type: "line", x: [1], series: {A: [1]}%s})</script>'
@@ -112,7 +112,7 @@ def test_show_creates_an_exhibit_and_returns_the_exhibit_block(tool, root):
     for gone in ("url", "opened", "gallery_url", "thumbnail", "pinned", "tabs", "path"):
         assert gone not in result
     assert "<html" not in json.dumps(result)  # the block never carries the page
-    assert "<!doctype html>" in (root / result["exhibit_id"] / "v1.html").read_text(encoding="utf-8")
+    assert "<!doctype html>" in (root / result["exhibit_id"] / "versions" / "1" / "page.html").read_text(encoding="utf-8")
     assert "note" not in result  # a clean page, and the check is off
 
 
@@ -132,7 +132,7 @@ def test_edits_change_the_latest_version(tool):
     ])
     assert edited["success"], edited
     assert edited["version"] == 2
-    page = store.exhibit_html(first["exhibit_id"], None)[0]
+    page = exhibits.exhibit_html(first["exhibit_id"], None)[0]
     assert "<h1>Beach packing list</h1>" in page and "<li>Sunscreen</li>" in page
     assert page.count("<!doctype html>") == 1
 
@@ -150,7 +150,7 @@ def test_edits_that_miss_save_nothing_and_say_why(tool):
         assert (result["success"], result["error_code"]) == (False, code), result
         assert text in result["error"]
     assert call(tool, action="show", exhibit_id=exhibit_id, edits=[])["error_code"] == "missing_html"  # an empty list is no edits
-    assert len(store.load_meta(exhibit_id)["versions"]) == 1
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
     both = call(tool, action="show", exhibit_id=exhibit_id, html="<p>x</p>", edits=[{"old": "Food", "new": "y"}])
     assert both["error_code"] == "invalid_input"
     assert call(tool, action="show", title="New", edits=[{"old": "a", "new": "b"}])["error_code"] == "invalid_input"
@@ -163,7 +163,7 @@ def test_edits_without_an_id_go_to_this_chats_exhibit(tool):
     tool_module._run({"action": "show", "title": "Other chat", "html": "<p>Rent is 1500</p>"}, "web_b2")
     changed = tool_module._run({"action": "show", "edits": [{"old": "1500", "new": "1600"}]}, "web_a1")
     assert (changed["exhibit_id"], changed["version"]) == (mine, 2)
-    assert "1600" in store.exhibit_html(mine, None)[0]
+    assert "1600" in exhibits.exhibit_html(mine, None)[0]
     orphan = call(tool, action="show", edits=[{"old": "1500", "new": "1700"}])  # no chat, no exhibit of its own
     assert orphan["error_code"] == "invalid_input"
     # A change whose edits didn't come with it is told how the call should look, with its own id.
@@ -178,7 +178,7 @@ def test_the_same_page_again_is_refused(tool):
     again = call(tool, action="show", exhibit_id=exhibit_id, html=page)
     assert (again["success"], again["error_code"]) == (False, "no_change")
     assert "exactly version 1" in again["error"]
-    assert len(store.load_meta(exhibit_id)["versions"]) == 1
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
     assert call(tool, action="show", exhibit_id=exhibit_id, html=page.replace("Rent", "Lease"))["success"]
     assert call(tool, action="show", exhibit_id=exhibit_id, html=page.replace("Rent", "Lease"), title="New name")["success"]
 
@@ -205,13 +205,13 @@ def test_bad_inputs_return_error_codes(tool):
     exhibit = show(tool)
     assert call(tool, action="open", exhibit_id=exhibit["exhibit_id"], version=5)["error_code"] == "invalid_version"
     assert call(tool, action="read", exhibit_id=exhibit["exhibit_id"], version=True)["error_code"] == "invalid_version"
-    assert call(tool, action="show", title="t", html="x" * (store.MAX_HTML_BYTES + 1))["error_code"] == "too_large"
+    assert call(tool, action="show", title="t", html="x" * (exhibits.MAX_HTML_BYTES + 1))["error_code"] == "too_large"
     assert asyncio.run(tool.invoke("not a dict"))["error_code"] == "invalid_input"
     assert asyncio.run(tool.invoke({"action": "list"}, session=object()))["success"] is True
 
 
 def test_unexpected_failures_come_back_as_a_result_not_an_exception(tool, monkeypatch):
-    monkeypatch.setattr(store, "list_exhibits", lambda: (_ for _ in ()).throw(RuntimeError("disk full")))
+    monkeypatch.setattr(exhibits, "list_exhibits", lambda: (_ for _ in ()).throw(RuntimeError("disk full")))
     assert call(tool, action="list") == {"success": False, "action": "list", "error_code": "action_failed", "error": "disk full"}
 
 
@@ -219,9 +219,9 @@ def test_show_accepts_a_saved_html_file(tool, tmp_path):
     page = tmp_path / "deck.html"
     page.write_text("<!doctype html><html><body>From a file</body></html>", encoding="utf-8")
     result = show(tool, html=None, html_file=str(page))
-    assert "From a file" in store.exhibit_html(result["exhibit_id"], None)[0]
+    assert "From a file" in exhibits.exhibit_html(result["exhibit_id"], None)[0]
     both = show(tool, html="<p>inline wins</p>", html_file=str(page))
-    assert "inline wins" in store.exhibit_html(both["exhibit_id"], None)[0]
+    assert "inline wins" in exhibits.exhibit_html(both["exhibit_id"], None)[0]
     assert call(tool, action="show", title="t", html_file="deck.html")["error_code"] == "invalid_input"
     assert call(tool, action="show", title="t", html_file=str(tmp_path / "nope.html"))["error_code"] == "file_not_found"
 
@@ -229,7 +229,7 @@ def test_show_accepts_a_saved_html_file(tool, tmp_path):
 def test_exhibit_id_accepts_codes_and_references(tool):
     exhibit = show(tool, title="Benchmark scores by app")
     full, code = exhibit["exhibit_id"], exhibit["exhibit_id"].rsplit("-", 1)[-1]
-    store.rename_exhibit(full, "Renamed since")
+    exhibits.rename_exhibit(full, "Renamed since")
     for given in (full, code, "#" + code, f"@exhibit(Benchmark scores by app #{code})", f"@exhibit(Old name #{code}, version 1)"):
         result = call(tool, action="read", exhibit_id=given)
         assert result["success"], (given, result)
@@ -244,12 +244,12 @@ def test_the_chat_session_is_recorded_and_read_returns_where_it_came_from(tool, 
     history = sessions / "web_a1" / "history.jsonl"
     history.parent.mkdir(parents=True)
     history.write_text("{}\n", encoding="utf-8")
-    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(exhibits, "get_agent_sessions_dir", lambda: sessions)
     exhibit_id = call(tool, session("web_a1"), action="show", title="Chart", html="<p>1</p>")["exhibit_id"]
     # A sub-agent's call is recorded under the chat that owns it.
     call(tool, session("child_9", parent="web_b2"), action="show", exhibit_id=exhibit_id, html="<p>2</p>")
     show(tool, exhibit_id=exhibit_id, html="<p>3</p>")  # no session: nothing recorded
-    meta = store.load_meta(exhibit_id)
+    meta = exhibits.load_meta(exhibit_id)
     assert meta["session_id"] == "web_a1"
     assert [v.get("session_id") for v in meta["versions"]] == ["web_a1", "web_b2", None]
     read = call(tool, action="read", exhibit_id=exhibit_id)
@@ -272,7 +272,7 @@ def test_preset_sets_the_view_a_new_exhibit_opens_in(tool):
     call(tool, action="preset", name="slides")
     shown = show(tool, title="Picked slides")
     assert shown["view"] == "slides" and shown["exhibit"]["view"] == "slides"
-    assert store.load_meta(shown["exhibit_id"])["view"] == "slides"
+    assert exhibits.load_meta(shown["exhibit_id"])["view"] == "slides"
     assert show(tool, title="Not picked")["view"] == "page"  # each pick is used once
 
 
@@ -302,13 +302,13 @@ def test_exhibits_made_from_old_presets_keep_working_and_open_in_their_view(tool
     charts = show(tool, title="Charts", html=charts_page)
     assert (doc["view"], deck["view"], charts["view"]) == ("document", "slides", "page")
     assert (doc["exhibit"]["view"], deck["exhibit"]["view"], charts["exhibit"]["view"]) == ("document", "slides", "page")
-    assert store.load_meta(doc["exhibit_id"])["versions"][0]["preset"] == "document"
+    assert exhibits.load_meta(doc["exhibit_id"])["versions"][0]["preset"] == "document"
     # No format to keep any more: an old deck's next version can be any page, and it opens in Slides.
-    meta = store.load_meta(deck["exhibit_id"])
+    meta = exhibits.load_meta(deck["exhibit_id"])
     meta.pop("view", None)
     (root / deck["exhibit_id"] / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     edited = show(tool, exhibit_id=deck["exhibit_id"], html="<h1>Q3</h1><h2>One</h2><p>a</p>")
-    assert edited["view"] == "slides" and store.load_meta(deck["exhibit_id"])["view"] == "slides"
+    assert edited["view"] == "slides" and exhibits.load_meta(deck["exhibit_id"])["view"] == "slides"
     assert show(tool, exhibit_id=doc["exhibit_id"], html=deck_page)["success"]
     for name in ("document", "charts", "slides"):
         sample = (LEGACY_PRESETS / f"{name}.html").read_text(encoding="utf-8")
@@ -330,7 +330,7 @@ def test_list_has_no_gallery_and_names_each_exhibit_by_reference(tool):
 
 def test_read_returns_data_and_html_without_a_card_block(tool):
     exhibit = show(tool)
-    store.apply_data_op(exhibit["exhibit_id"], {"op": "set", "key": "count", "value": 3})
+    exhibits.apply_data_op(exhibit["exhibit_id"], {"op": "set", "key": "count", "value": 3})
     result = call(tool, action="read", exhibit_id=exhibit["exhibit_id"], include_html=True)
     assert result["data"] == {"count": 3}
     assert "<p>Hello</p>" in result["html"] and result["truncated"] is False and result["version"] == 1
@@ -353,12 +353,15 @@ def test_read_of_an_older_version_reports_that_version(tool):
 def test_read_and_show_carry_the_outline_when_there_is_one(tool, monkeypatch):
     outline = {"slides": [{"slide": 1, "title": "A"}], "pages": [{"page": 1}]}
     seen = []
-    monkeypatch.setattr(check, "outline", lambda *args, **kwargs: seen.append((args[2], kwargs)) or outline)
+    # show lays the page out while it checks it, before saving; read takes the layout kept with the version.
+    monkeypatch.setattr(check, "lay_out", lambda *args: seen.append(("lay_out", args[2])) or (True, outline))
+    monkeypatch.setattr(check, "outline", lambda *args, **kwargs: seen.append(("outline", args[2], kwargs)) or outline)
     shown = show(tool)
     assert (shown["slides"], shown["pages"]) == (outline["slides"], outline["pages"])
+    assert exhibits.load_outline(shown["exhibit_id"], 1)["outline"] == outline  # kept with the version
     read = call(tool, action="read", exhibit_id=shown["exhibit_id"])
     assert (read["slides"], read["pages"]) == (outline["slides"], outline["pages"])
-    assert seen == [("freeform", {}), ("freeform", {"kept_any": True})]  # read takes any kept layout
+    assert seen == [("lay_out", "freeform"), ("outline", "freeform", {"kept_any": True})]  # read takes any kept layout
 
 
 def test_open_returns_the_block_and_opens_no_browser(tool):
@@ -370,6 +373,9 @@ def test_open_returns_the_block_and_opens_no_browser(tool):
     for gone in ("url", "opened"):
         assert gone not in opened
     assert call(tool, action="open", exhibit_id=exhibit["exhibit_id"])["exhibit"]["version"] == 2
+    exhibits.select_version(exhibit["exhibit_id"], 1)  # picked in the viewer: open shows it again
+    assert call(tool, action="open", exhibit_id=exhibit["exhibit_id"])["exhibit"]["version"] == 1
+    assert call(tool, action="read", exhibit_id=exhibit["exhibit_id"], include_html=True)["version"] == 2  # the agent reads the latest
     assert call(tool, action="open", exhibit_id="missing-abc123")["error_code"] == "exhibit_not_found"
 
 
@@ -399,17 +405,18 @@ def test_bulk_delete_removes_several_at_once(tool):
 # ---------------------------------------------------------------- the page check and its notes
 
 
-def test_a_page_that_breaks_the_page_rules_is_taken_back_out(tool, monkeypatch):
+def test_a_page_that_breaks_the_page_rules_is_never_saved(tool, root, monkeypatch):
     layout = {"layout": {"tables": ["Setup IE MR KU 9 8 4 3"], "nav": [], "emoji": []}, "text": "Scores"}
     monkeypatch.setattr(settings, "exhibit_render_check_enabled", lambda: True)
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(check, "render_check", lambda *args: layout)
     monkeypatch.setattr(check, "outline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(check, "lay_out", lambda *args: (False, None))
     refused = call(tool, action="show", title="Rules", html="<h1>Scores</h1><table></table>")
     assert (refused["success"], refused["error_code"]) == (False, "page_rules")
     assert "Nothing was saved or shown" in refused["error"] and "read-only table of numbers" in refused["error"]
     assert "no exhibit_id: this exhibit wasn't created" in refused["error"]
-    assert store.list_exhibits() == []  # a new exhibit that breaks a rule isn't created at all
+    assert exhibits.list_exhibits() == []  # a new exhibit that breaks a rule isn't created at all
     # An existing one keeps its versions and title.
     monkeypatch.setattr(check, "render_check", lambda *args: {"layout": {}, "text": "ok"})
     first = show(tool, html="<h1>Scores</h1><p>Plain text.</p>")
@@ -417,9 +424,9 @@ def test_a_page_that_breaks_the_page_rules_is_taken_back_out(tool, monkeypatch):
     message = call(tool, action="show", title="Renamed", html="<h1>Scores</h1><table></table>", exhibit_id=first["exhibit_id"])
     assert message["error_code"] == "page_rules"
     assert f"call show with exhibit_id {first['exhibit_id']} and edits" in message["error"]
-    meta = store.load_meta(first["exhibit_id"])
+    meta = exhibits.load_meta(first["exhibit_id"])
     assert (len(meta["versions"]), meta["title"]) == (1, "Test exhibit")
-    assert not (store.exhibit_dir(first["exhibit_id"]) / "v2.html").exists()
+    assert not (root / first["exhibit_id"] / "versions" / "2").exists()  # nothing was written
 
 
 def test_the_text_of_a_refused_page_is_remembered_and_lost_text_is_reported(tool, monkeypatch, tmp_path):
@@ -432,6 +439,7 @@ def test_the_text_of_a_refused_page_is_remembered_and_lost_text_is_reported(tool
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(check, "render_check", lambda *args: next(reports))
     monkeypatch.setattr(check, "outline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(check, "lay_out", lambda *args: (False, None))
     page_file = tmp_path / "draft.html"
     page_file.write_text("<h1>Draft</h1>", encoding="utf-8")
     assert call(tool, action="show", title="Draft", html_file=str(page_file))["error_code"] == "page_rules"
@@ -445,6 +453,7 @@ def test_what_the_check_finds_comes_back_as_a_note_and_the_page_text(tool, monke
     monkeypatch.setattr(settings, "exhibit_render_check_enabled", lambda: True)
     monkeypatch.setattr(check, "find_browser", lambda: "/usr/bin/chrome")
     monkeypatch.setattr(check, "outline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(check, "lay_out", lambda *args: (False, None))
     report = {"errors": ["boom (line 3)"], "diagrams": [{"state": "failed", "error": "Parse error"}],
               "layout": {"unnamed": ["Scores"]}, "text": "  Hello \n\n World "}
     monkeypatch.setattr(check, "render_check", lambda *args: report)

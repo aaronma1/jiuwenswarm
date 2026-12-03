@@ -21,7 +21,7 @@ export function previewWindow(visible: Span, factor: number = PREVIEW_WINDOW): S
   return { top: visible.top - pad, bottom: visible.bottom + pad };
 }
 
-/** Cache key of one picture: the exhibit's latest version in one colour scheme. */
+/** Cache key of one picture: the exhibit's selected version (the one last picked, else the latest) in one colour scheme. */
 export function pictureKey(exhibitId: string, version: number, dark: boolean): string {
   return `${exhibitId}@${version}:${dark ? 'dark' : 'light'}`;
 }

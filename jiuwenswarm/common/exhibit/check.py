@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.exhibit import kit, settings, store
+from jiuwenswarm.common.exhibit import exhibits, kit, settings
 from jiuwenswarm.common.paths import get_root_dir
 
 CHECK_TIMEOUT = 30
@@ -208,11 +208,13 @@ def file_page(html: str) -> str:
 
 
 def _read_in_browser(
-    browser: str, exhibit_id: str, version: int, element_id: str, budget_ms: int, timeout: int,
+    browser: str, exhibit_id: str, page: str, element_id: str, budget_ms: int, timeout: int,
     view: str = "page", check: bool = False, outline: bool = False,
 ) -> dict | None:
-    """Open one version as a file: page in the browser, with the kit's reporting script, and read its JSON back."""
-    page, _ = store.exhibit_html(exhibit_id, version)
+    """Open a page as a file: page in the browser, with the kit's reporting script, and read its JSON back.
+
+    The page is passed in, not read from the store: show checks a version before it is saved.
+    """
     html = file_page(kit.prepare_page(page, view, check=check, outline=outline, exhibit_id=exhibit_id,
                                       lib_base=FILE_LIB_BASE))
     # The browser may still hold files in its profile when we're done, so cleanup is best effort.
@@ -226,12 +228,12 @@ def _read_in_browser(
 # ---------------------------------------------------------------- the page check
 
 
-def render_check(exhibit_id: str, version: int) -> dict | None:
-    """What the saved page does once drawn, from a headless browser: {"errors", "diagrams", "text", "layout", ...}.
+def render_check(exhibit_id: str, page: str) -> dict | None:
+    """What a page does once drawn, from a headless browser: {"errors", "diagrams", "text", "layout", ...}.
 
     Args:
-        exhibit_id: The exhibit.
-        version: The version to open.
+        exhibit_id: The exhibit (one not saved yet, for a new exhibit), whose saved data the page starts with.
+        page: The page, as it will be saved.
 
     Returns:
         The report, or None when the check is switched off, there is no browser, or the browser didn't report back.
@@ -242,53 +244,36 @@ def render_check(exhibit_id: str, version: int) -> dict | None:
     if browser is None:
         return None
     # 6 s: past the check script's last report at 4.5 s
-    return _read_in_browser(browser, exhibit_id, version, "exhibit-check", 6000, CHECK_TIMEOUT, check=True)
+    return _read_in_browser(browser, exhibit_id, page, "exhibit-check", 6000, CHECK_TIMEOUT, check=True)
 
 
 # ---------------------------------------------------------------- the outline
 
 
-def _kept_outline(path: Path) -> dict | None:
-    """The outline kept in a file, or None when there is none or it is unreadable."""
-    try:
-        kept = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return kept if isinstance(kept, dict) else None
+def lay_out(exhibit_id: str, page: str, kind: str) -> tuple[bool, dict[str, Any] | None]:
+    """What is on each slide and document page of a page, in the views it can be shown in, from a headless browser.
 
-
-def outline(exhibit_id: str, version: int, kind: str, kept_any: bool = False) -> dict[str, Any] | None:
-    """What is on each slide and document page of a version, in the views it can be shown in.
-
-    Returns {"slides": [...], "pages": [...]} (a freeform page has both). Laid out in a headless browser, one view
-    at a time in parallel, and kept next to the version, so read returns it without laying it out again.
-
-    The layout depends on the kit build and the diagram look (kit.page_version), so show lays a new version out for
-    them. read (kept_any) takes whatever was kept, from an earlier build too, and only lays out a version that has
-    nothing kept; a layout that failed is kept as such, so read doesn't try it again.
+    Laid out one view at a time in parallel. Nothing is read from or written to the store: show lays a version out
+    while it checks it, before saving it, and keeps the result with the version (exhibits.commit_version).
 
     Args:
-        exhibit_id: The exhibit.
-        version: The version to lay out.
+        exhibit_id: The exhibit, whose saved data the page starts with.
+        page: The page.
         kind: The version's kind (freeform, slides, document or charts).
-        kept_any: Accept a kept outline from any build.
 
     Returns:
-        The outline, or None when there is nothing to lay out, the check is off, or there is no browser.
+        Whether it was laid out (False when there is nothing to lay out, the check is off, or there is no browser),
+        and the outline ({"slides": [...], "pages": [...]}; a freeform page has both), None for a layout that failed.
     """
-    path = store.exhibit_dir(exhibit_id) / f"outline-v{version}.json"
-    kept = _kept_outline(path)
-    if kept is not None and "outline" in kept and (kept_any or kept.get("build") == kit.page_version()):
-        return kept["outline"] or None
     views = OUTLINE_VIEWS.get(kind, ())
     if not views or not settings.exhibit_render_check_enabled():
-        return None
+        return False, None
     browser = find_browser()
     if browser is None:
-        return None
+        return False, None
 
     def run(view: str) -> list | None:
-        found = _read_in_browser(browser, exhibit_id, version, "exhibit-outline", 8000, OUTLINE_TIMEOUT,
+        found = _read_in_browser(browser, exhibit_id, page, "exhibit-outline", 8000, OUTLINE_TIMEOUT,
                                  view=view, outline=True)
         key = "slides" if view == "slides" else "pages"
         return found.get(key) if found and isinstance(found.get(key), list) else None
@@ -296,8 +281,32 @@ def outline(exhibit_id: str, version: int, kind: str, kept_any: bool = False) ->
     with ThreadPoolExecutor(max_workers=len(views)) as pool:
         laid = dict(zip(views, pool.map(run, views)))
     result = {("slides" if v == "slides" else "pages"): laid[v] for v in views if laid[v] is not None}
-    try:
-        store.atomic_write(path, json.dumps({"build": kit.page_version(), "outline": result or None}))
-    except OSError:
-        pass
-    return result or None
+    return True, result or None
+
+
+def outline(exhibit_id: str, version: int, kind: str, kept_any: bool = False) -> dict[str, Any] | None:
+    """What is on each slide and document page of a saved version: the outline kept with it, or laid out now.
+
+    The layout depends on the kit build and the diagram look (kit.page_version). read (kept_any) takes whatever was
+    kept, from an earlier build too, and only lays out a version that has nothing kept; a layout that failed is kept
+    as such, so read doesn't try it again.
+
+    Args:
+        exhibit_id: The exhibit.
+        version: The version.
+        kind: The version's kind (freeform, slides, document or charts).
+        kept_any: Accept a kept outline from any build.
+
+    Returns:
+        The outline, or None when there is nothing to lay out, the check is off, or there is no browser.
+    """
+    kept = exhibits.load_outline(exhibit_id, version)
+    if kept is not None and "outline" in kept and (kept_any or kept.get("build") == kit.page_version()):
+        return kept["outline"] or None
+    if not OUTLINE_VIEWS.get(kind) or not settings.exhibit_render_check_enabled() or find_browser() is None:
+        return None
+    page, _ = exhibits.exhibit_html(exhibit_id, version)
+    laid_out, result = lay_out(exhibit_id, page, kind)
+    if laid_out:
+        exhibits.keep_outline(exhibit_id, version, kit.page_version(), result)
+    return result
