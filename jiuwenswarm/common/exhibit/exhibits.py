@@ -76,6 +76,11 @@ def reference(meta: dict[str, Any]) -> str:
     return f"@exhibit({meta.get('title', '')} #{code(meta['id'])})"
 
 
+def _reference_code(text: str) -> str | None:
+    match = _CODE_RE.match(text) or _CODE_IN_TEXT_RE.search(text)
+    return match.group(1).lower() if match else None
+
+
 def find_exhibit(value: Any) -> str | None:
     """The id of an exhibit given its id, short code ("8737fc" or "#8737fc") or a reference text, or None."""
     if not isinstance(value, str) or not value.strip():
@@ -83,9 +88,9 @@ def find_exhibit(value: Any) -> str | None:
     text = value.strip()
     if store.exists(text):
         return text
-    match = _CODE_RE.match(text) or _CODE_IN_TEXT_RE.search(text)
+    short_code = _reference_code(text)
     # Codes are unique; for older duplicates take the most recently changed one.
-    found = store.ids_with_code(match.group(1).lower()) if match else []
+    found = store.ids_with_code(short_code) if short_code else []
     return found[0] if found else None
 
 
@@ -104,11 +109,14 @@ def find_draft(prompt: str, exhibit_id: Any, title: Any, *, checkout: bool = Fal
     """Look up a candidate by the ID or normalized creation title within its owning prompt."""
     key = exhibit_id.strip() if isinstance(exhibit_id, str) else None
     if key:
-        match = _CODE_RE.match(key) or _CODE_IN_TEXT_RE.search(key)
-        if match:
-            key = match.group(1).lower()
+        key = _reference_code(key) or key
     name = " ".join(title.split()).casefold() if isinstance(title, str) else None
     return store.find_draft(prompt, key, name, checkout=checkout)
+
+
+def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, int]:
+    """Publish the prompt's checked draft by its full ID, short code or exhibit reference."""
+    return store.publish_draft(prompt, _reference_code(exhibit_id) or exhibit_id, revision)
 
 
 def new_exhibit_id(title: str) -> str:

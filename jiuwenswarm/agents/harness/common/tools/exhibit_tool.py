@@ -323,7 +323,7 @@ def _run(inputs: dict[str, Any], session_id: str | None = None, prompt: str | No
         revision = inputs.get("draft_id")
         if not prompt or not isinstance(key, str) or not isinstance(revision, str) or not revision:
             raise ExhibitError("invalid_input", "Publish requires the exhibit_id and draft_id from this prompt's show.")
-        meta, number = exhibits.store.publish_draft(prompt, key, revision)
+        meta, number = exhibits.publish_draft(prompt, key, revision)
         warnings = meta["versions"][number - 1].get("notes")
         return {"exhibit_id": meta["id"], "title": meta["title"], "reference": exhibits.reference(meta),
                 "version": number, "exhibit": _exhibit_block(meta, number, exhibits.exhibit_kind(meta, number), warnings)}

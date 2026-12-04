@@ -648,6 +648,17 @@ def test_identical_failures_are_stopped_after_three(h):
     assert h.resolve(**no_html).kind == "approve"
 
 
+def test_adding_draft_id_allows_publish_after_three_missing_token_failures(h):
+    h.turn("publish the exhibit")
+    missing = {"action": "publish", "exhibit_id": "budget-abc123"}
+    for _ in range(3):
+        assert h.resolve(**missing).kind == "approve"
+        h.tool_finished({"success": False, "error_code": "invalid_input"}, **missing)
+
+    assert h.resolve(**missing).kind == "reject"
+    assert h.resolve(**missing, draft_id="latest-checked-draft").kind == "approve"
+
+
 def test_stop_retrying_lists_the_fields_the_call_had(h):
     h.turn("change it")
     shape = mod._call_shape({"action": "show", "exhibit_id": "budget-abc123"})

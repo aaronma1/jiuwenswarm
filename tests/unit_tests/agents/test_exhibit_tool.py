@@ -617,3 +617,38 @@ def test_show_requires_exhibit_storage_for_interactive_notes(tool):
     assert call(tool, action="show", title="Shift", html="""<p>Example: localStorage.setItem(key, value)</p>
         <script type="application/json">{"lesson":"localStorage.getItem(1)"}</script>
         <script>const help = "localStorage.setItem()";</script>""")["success"]
+
+
+@pytest.mark.parametrize("reference", ["{code}", "#{code}", "@exhibit(Short code #{code})"])
+def test_publish_new_draft_by_reference_returns_one_version(tool, reference):
+    chat = session("short-code-chat")
+    chat.get_state = lambda key: "creation-prompt"
+    created = show(tool, session=chat, title="Short code")
+    exhibit_id = created["exhibit_id"]
+    ref = reference.format(code=exhibits.code(exhibit_id))
+    for _ in range(2):
+        result = call(tool, session=chat, action="publish", exhibit_id=ref, draft_id=created["draft_id"])
+        assert result["success"] and (result["exhibit_id"], result["version"]) == (exhibit_id, 1)
+    current = call(tool, session=chat, action="read", exhibit_id=ref, include_html=True)
+    assert current["success"] and current["version"] == 1 and current.get("status") != "draft"
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+
+
+@pytest.mark.parametrize("html", [
+    """<script>window['localStorage'].setItem('note', 'saved')</script>""",
+    """<button onclick="self?.['sessionStorage'].getItem('note')">Read</button>""",
+    """<script type="module">const storage = globalThis[ /* name */ "localStorage" ]</script>""",
+])
+def test_show_rejects_browser_storage_property_access(tool, html):
+    result = call(tool, action="show", title="Note", html=html)
+    assert result["error_code"] == "unsupported_storage"
+    assert exhibits.list_exhibits() == []
+
+
+def test_show_allows_storage_names_in_documentation_and_exhibit_keys(tool):
+    page = """<script>
+        // window["localStorage"].getItem("note")
+        const example = "window['sessionStorage'].getItem('note')";
+        window.exhibit.get("localStorage");
+        </script><p>Notes</p>"""
+    assert call(tool, action="show", title="Lesson", html=page)["success"]

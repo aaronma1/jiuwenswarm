@@ -27,3 +27,9 @@ The exhibit Python suites exercise the tool, prompt rail, store, gateway, browse
 ## Final-only publication
 
 The development branch now starts directly in SQLite. The earlier filesystem import was removed at the user's request before deployment. The initial per-show gallery update has also been superseded. Checked candidates stay private until explicit publication. A failed refinement invalidates earlier draft tokens. The regression suites exercise retries through the format rail, publication replay and stale concurrent edits. The authoring tool reports unsupported browser storage calls with the exhibit persistence API needed to correct the page.
+
+## Draft cleanup and publication retries
+
+Deletion now cleans up every prompt’s draft for the exhibit, and staging an edit verifies its parent still exists under the same write lock. New exhibits can still be staged before their first publication. Publication uses the stored exhibit ID for replay and cleanup, including when the agent supplies a short code. The rail distinguishes a missing draft ID from a supplied one. The HTML check recognizes quoted browser-storage properties in scripts and event handlers while preserving examples in comments and strings.
+
+Regression cases cover a draft checked concurrently with deletion, short-code publication and replay, an agent correcting a missing draft ID after three failures, and bracket access to browser storage.

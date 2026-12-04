@@ -162,7 +162,7 @@ def _parse_args(raw: Any) -> dict[str, Any]:
 # The exhibit tool's own fields. The host adds others to some calls (call_goal), which made the same call
 # look different from one try to the next, so the loop guard never matched.
 _TOOL_FIELDS = {"action", "title", "summary", "html", "html_file", "edits", "exhibit_id", "exhibit_ids", "version",
-                "include_html", "open", "confirm", "chat_alternative", "name"}
+                "draft_id", "include_html", "open", "confirm", "chat_alternative", "name"}
 
 
 def _call_shape(args: dict[str, Any]) -> str:

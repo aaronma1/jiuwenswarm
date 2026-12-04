@@ -44,13 +44,23 @@ class _BrowserStorageCheck(HTMLParser):
             self.check_script(data)
 
     def check_script(self, script: str) -> None:
-        # Ignore instructional strings and comments embedded in a demo.
-        code = _JS_LITERALS.sub(" ", script)
-        if re.search(r"\b(?:localStorage|sessionStorage)\s*(?:\?\.|\.|\[)", code):
+        if _STORAGE_ACCESS.search(_JS_LITERALS.sub(_mask_js_literal, script)):
             self.found = True
 
 
 _JS_LITERALS = re.compile(r"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""")
+_STORAGE_ACCESS = re.compile(
+    r"\b(?:localStorage|sessionStorage)\s*(?:\?\.|\.|\[)"
+    r"""|\b(?:window|self|globalThis)\s*(?:\?\.\s*)?\[\s*['"`](?:localStorage|sessionStorage)['"`]\s*\]"""
+)
+
+
+def _mask_js_literal(match: re.Match[str]) -> str:
+    """Keep literal property keys so bracket access survives masking of comments and example code."""
+    token = match[0]
+    if token[0] in "'\"`" and token[1:-1] in ("localStorage", "sessionStorage"):
+        return token
+    return " "
 
 
 def uses_browser_storage(page: str) -> bool:

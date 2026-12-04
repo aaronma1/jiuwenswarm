@@ -149,9 +149,10 @@ def code_in_use(code: str) -> bool:
 
 def delete_exhibit(exhibit_id: str) -> None:
     _check_id(exhibit_id)
-    with _database(write=True) as db:
+    with _database(write=True, drafts=True) as db:
         if not db.execute("DELETE FROM exhibits WHERE id=?", (exhibit_id,)).rowcount:
             raise _missing(exhibit_id)
+        db.execute("DELETE FROM drafts WHERE id=?", (exhibit_id,))
         state = json.loads(db.execute("SELECT state FROM gallery").fetchone()[0])
         if exhibit_id in (state.get("pinned") or []):
             state["pinned"] = [i for i in state["pinned"] if i != exhibit_id]
@@ -258,6 +259,8 @@ def stage_version(prepared: PreparedVersion, outline: dict | None, previous: str
     payload = json.dumps(asdict(prepared))
     layout = json.dumps(outline) if outline is not None else None
     with _database(write=True, drafts=True) as db:
+        if not prepared.new and not db.execute("SELECT 1 FROM exhibits WHERE id=?", (key,)).fetchone():
+            raise _missing(key)
         if db.execute("SELECT 1 FROM versions WHERE id=? AND prompt=?", (key, prepared.prompt)).fetchone():
             raise ExhibitError("already_published", "This exhibit already has its final version for this prompt.")
         if previous:
@@ -282,11 +285,15 @@ def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, in
     from jiuwenswarm.common.exhibit.exhibits import PreparedVersion
 
     with _database(write=True, drafts=True) as db:
-        saved = db.execute("SELECT number FROM versions WHERE id=? AND prompt=?", (exhibit_id, prompt)).fetchone()
+        lookup = (prompt, exhibit_id, "-" + exhibit_id)
+        saved = db.execute("SELECT id,number FROM versions WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
+                           lookup).fetchone()
         if saved:
-            return _load(db, exhibit_id), saved[0]
+            # A short-code publication from an earlier development build could leave its draft behind.
+            db.execute("DELETE FROM drafts WHERE prompt=? AND id=?", (prompt, saved["id"]))
+            return _load(db, saved["id"]), saved["number"]
         row = db.execute("SELECT * FROM drafts WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
-                             (prompt, exhibit_id, "-" + exhibit_id)).fetchone()
+                         lookup).fetchone()
         if not row or not row["ready"] or row["revision"] != revision:
             raise ExhibitError("draft_not_ready", "Publish the draft_id from the latest successful show for this exhibit.")
         prepared = PreparedVersion(**json.loads(row["prepared"]))
@@ -297,7 +304,7 @@ def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, in
             if exc.error_code not in ("version_conflict", "no_change", "exhibit_not_found"):
                 raise
             failure = exc
-        db.execute("DELETE FROM drafts WHERE prompt=? AND id=?", (prompt, exhibit_id))
+        db.execute("DELETE FROM drafts WHERE prompt=? AND id=?", (prompt, row["id"]))
     if failure:
         raise failure
     return result
