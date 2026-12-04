@@ -11,12 +11,57 @@ import html as html_lib
 import os
 import re
 import time
+from html.parser import HTMLParser
 from typing import Any
 
 from jiuwenswarm.common.exhibit.kit import DIAGRAM_BLOCK
 from jiuwenswarm.common.exhibit.exhibits import EDITS_HINT
 
 CHECK_TEXT_LIMIT = 1500
+
+class _BrowserStorageCheck(HTMLParser):
+    """Look for browser storage calls in executable scripts and event handlers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.script = False
+        self.found = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        for name, value in attrs:
+            if name.startswith("on") and value:
+                self.check_script(value)
+        if tag == "script":
+            mime = (dict(attrs).get("type") or "").lower().split(";")[0].strip()
+            self.script = mime in ("", "module", "text/javascript", "application/javascript")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self.script = False
+
+    def handle_data(self, data: str) -> None:
+        if self.script:
+            self.check_script(data)
+
+    def check_script(self, script: str) -> None:
+        # Ignore instructional strings and comments embedded in a demo.
+        code = _JS_LITERALS.sub(" ", script)
+        if re.search(r"\b(?:localStorage|sessionStorage)\s*(?:\?\.|\.|\[)", code):
+            self.found = True
+
+
+_JS_LITERALS = re.compile(r"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""")
+
+
+def uses_browser_storage(page: str) -> bool:
+    """Whether authored scripts try to persist data in the viewer's sandboxed browser origin."""
+    if "localStorage" not in page and "sessionStorage" not in page:
+        return False
+    parser = _BrowserStorageCheck()
+    parser.feed(page)
+    parser.close()
+    return parser.found
+
 
 # A page that loads its own chart library gets this note in the show result. Round 5 (2026-11-10): a
 # store-sales page drew its line chart with d3, so it had no Edit data; d3 is on the list, and the note

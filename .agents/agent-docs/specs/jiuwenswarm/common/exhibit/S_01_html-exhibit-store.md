@@ -9,7 +9,6 @@ modules:
   - jiuwenswarm/agents/harness/common
 files:
   - jiuwenswarm/common/exhibit/store/store_local.py
-  - jiuwenswarm/common/exhibit/store/migrate_files.py
   - jiuwenswarm/common/exhibit/exhibits.py
   - jiuwenswarm/agents/harness/common/rails/exhibit_format_rail.py
   - jiuwenswarm/agents/harness/common/tools/exhibit_tool.py
@@ -17,10 +16,10 @@ files:
 
 # HTML exhibit storage and prompt versioning
 
-The workspace owns `exhibits/exhibits.sqlite3`. On first access the store reads the original flat-file layout and the later per-version folder layout. The schema and import commit together. The original files stay in place. Subsequent opens read SQLite, including after an imported exhibit is deleted.
+Each workspace stores its exhibits in `exhibits/exhibits.sqlite3`. The gallery and exports read committed HTML, including inline scripts and styles, by exhibit ID and version. The database also stores per-exhibit interactive data, cached layouts and pictures, selected views and gallery pin order.
 
-A version stores the authored HTML, including its scripts and styles, plus its record and optional layout. Each exhibit has shared page data, a selected view and version, and gallery thumbnails. The gallery retains pin order. The viewer and HTML-based exports address an exhibit by its existing ID and version number.
+Within a chat prompt, `show` checks authored HTML, an HTML file, or patches and stores a private candidate. The host identifies the prompt across format dialogs and resumes. The owning prompt can read and refine its candidate. A same-title retry reuses its exhibit and selected format. Each successful check returns a draft ID. Starting a refinement invalidates the previous draft ID, including when the refinement fails.
 
-The agent supplies HTML, a local HTML file, or patches to the latest page. The host identifies the user prompt. The first accepted change creates a version. Subsequent accepted changes to that exhibit in the same prompt refine that version, invalidate its cached layout and pictures, and preserve its creation timestamp. Reads, unchanged submissions and failed checks add no version. A later prompt that changes the page creates the next number. A late write from a prompt that already owns a historical version is refused. A direct store save outside a chat prompt appends a version.
+The agent calls `publish` with the exhibit ID and latest checked draft ID after completing the requested edits. The store commits the HTML, version metadata, layout and prompt association atomically and removes the draft. Only publication returns a new gallery version and its chat card. Repeating publication for the same prompt and exhibit returns the committed version. If another prompt published an intervening edit, publication rejects the stale candidate and the agent can read the current page and reapply its edits. Abandoned drafts are reclaimed on new draft creation after 30 days.
 
-A page commit saves HTML, metadata, layout and prompt association in one SQLite transaction. A stale patch must be reapplied to the current page. Concurrent saved-data operations update keys within write transactions.
+The viewer persists interactive values through `window.exhibit.get` and `window.exhibit.set`. These operations share data across versions and reloads. Independent data writes run in SQLite write transactions.

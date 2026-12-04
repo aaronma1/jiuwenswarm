@@ -381,6 +381,6 @@ JiuwenSwarm provides a complete todo toolkit (`TodoToolkit`). Tasks are persiste
 
 ## Exhibit version history
 
-When you ask JiuwenSwarm to create an HTML exhibit, the gallery shows version 1. A later prompt to edit that exhibit adds one version. If the agent refines the page several times while answering a prompt, the version picker shows the last accepted page for that prompt. Opening an exhibit, changing its saved chart data, or submitting an edit that fails the page check adds no version.
+When you ask JiuwenSwarm to create an HTML exhibit, the gallery shows version 1. A later prompt to edit that exhibit adds one version. While the agent refines the HTML, the gallery continues to show the last published version. The agent publishes the finished page once all requested edits pass. Opening an exhibit, changing its saved chart data, or submitting an edit that fails the page check adds no version.
 
-Each workspace stores its exhibits in `exhibits/exhibits.sqlite3`. On first access JiuwenSwarm imports existing HTML exhibits, including earlier versions and pins. The original files stay in place.
+Each workspace stores its exhibits in `exhibits/exhibits.sqlite3`.

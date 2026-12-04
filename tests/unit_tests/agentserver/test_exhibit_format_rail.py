@@ -908,3 +908,21 @@ def test_the_adapter_builds_the_rail_only_when_the_feature_is_on_and_not_for_cro
     monkeypatch.setattr(settings, "exhibit_enabled", lambda: True)
     adapter._is_cron_execution = True  # no one to answer a cron run's question
     assert adapter._build_exhibit_format_rail() is None
+
+
+def test_same_prompt_title_retry_reuses_the_selected_format(h):
+    from jiuwenswarm.agents.harness.common.exhibit_prompt import exhibit_scope
+    from jiuwenswarm.common.exhibit import exhibits
+
+    h.session.get_session_id = lambda: "web_exhibit_retry"
+    h.turn("Create an exhibit called Chart")
+    h.choose("Freeform")
+    assert h.resolve(**SHOW_NEW).kind == "approve"
+    _, prompt = exhibit_scope(h.session)
+    candidate = exhibits.prepare_version("Chart", SHOW_NEW["html"], prompt=prompt)
+    store.stage_version(candidate, None, None)
+    h.tool_finished({"success": True, "exhibit_id": candidate.meta["id"]}, **SHOW_NEW)
+    assert h.resolve(**{**SHOW_NEW, "title": "  CHART ", "html": "<p>revised</p>"}).kind == "approve"
+    assert h.resolve(**{**SHOW_NEW, "title": "Other"}).kind == "reject"
+    h.turn("Create another exhibit")
+    assert h.resolve(**SHOW_NEW).kind == "reject"

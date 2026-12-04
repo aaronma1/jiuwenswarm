@@ -164,3 +164,15 @@ def created_in_prompt(prompt: str, title: str) -> str | None:
 
 def save_checked_version(prepared: PreparedVersion, outline: dict[str, Any] | None) -> tuple[dict[str, Any], int]:
     _todo("save_checked_version")
+
+
+def find_draft(prompt: str, exhibit_id: str | None, title: str | None, *, checkout: bool = False) -> dict | None:
+    _todo("find_draft")
+
+
+def stage_version(prepared: PreparedVersion, outline: dict | None, previous: str | None) -> str:
+    _todo("stage_version")
+
+
+def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, int]:
+    _todo("publish_draft")

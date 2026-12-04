@@ -24,7 +24,7 @@ BACKEND = "local"
 FUNCTIONS = (
     # exhibit records (meta.json)
     "exists", "load_meta", "save_meta", "save_new_exhibit", "list_metas", "ids_with_code", "code_in_use",
-    "delete_exhibit", "created_in_prompt", "save_checked_version",
+    "delete_exhibit", "created_in_prompt", "find_draft", "stage_version", "publish_draft", "save_checked_version",
     # versions
     "load_exhibit_html", "save_new_exhibit_html", "version_head",
     # saved data

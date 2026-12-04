@@ -36,6 +36,7 @@ the permission rail for the resumed call, so no ordering trick is needed.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import re
 import uuid
@@ -49,6 +50,7 @@ from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_disposition import CANCELLED, SKIPPED, normalize_disposition_text
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import current_root_decision_context
+from jiuwenswarm.agents.harness.common.exhibit_prompt import exhibit_scope
 from jiuwenswarm.common.exhibit import exhibits
 from jiuwenswarm.common.i18n import t
 
@@ -783,6 +785,12 @@ class ExhibitFormatRail(BaseInterruptRail):
         if action == "show":
             if not (args.get("html") or args.get("html_file")):
                 return self.approve()  # no page at all: the tool's missing_html says what's wrong, not "pick a preset"
+            _, prompt = exhibit_scope(getattr(ctx, "session", None))
+            title = args.get("title")
+            if prompt and isinstance(title, str):
+                key = " ".join(title.split()).casefold()
+                if await asyncio.to_thread(exhibits.store.created_in_prompt, prompt, key):
+                    return approve()
             if not self._can_ask(ctx):
                 return self.reject(tool_result=_NO_ASK_NEW)
             if self._stateful(ctx) and not gate.get("preset"):

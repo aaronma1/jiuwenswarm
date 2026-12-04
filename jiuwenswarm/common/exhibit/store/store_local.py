@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from contextlib import closing, contextmanager
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, Iterator
 
 from jiuwenswarm.common.exhibit import locate
-from jiuwenswarm.common.exhibit.store.migrate_files import import_files
 from jiuwenswarm.common.exhibit.store.base import EXHIBIT_ID_RE, LOCK, MAX_DATA_BYTES, ExhibitError
 
 if TYPE_CHECKING:
@@ -32,12 +33,18 @@ _SCHEMA = (
 )
 
 
+_DRAFTS = """CREATE TABLE IF NOT EXISTS drafts (
+    prompt TEXT NOT NULL, id TEXT NOT NULL, creation_title TEXT, revision TEXT NOT NULL,
+    prepared TEXT NOT NULL, outline TEXT, ready INTEGER NOT NULL, changed REAL NOT NULL,
+    PRIMARY KEY(prompt,id), UNIQUE(prompt,creation_title))"""
+
+
 def _metadata(meta: dict[str, Any]) -> str:
     return json.dumps({k: v for k, v in meta.items() if k != "versions"})
 
 
 @contextmanager
-def _database(*, write: bool = False) -> Iterator[sqlite3.Connection]:
+def _database(*, write: bool = False, drafts: bool = False) -> Iterator[sqlite3.Connection]:
     root = locate.exhibits_root()
     root.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(root / "exhibits.sqlite3", timeout=30)) as db:
@@ -51,13 +58,15 @@ def _database(*, write: bool = False) -> Iterator[sqlite3.Connection]:
                 if schema == 0:
                     for statement in _SCHEMA:
                         db.execute(statement)
-                    import_files(db, root)
+                    db.execute("INSERT INTO gallery VALUES (1,'{}')")
                     db.execute("PRAGMA user_version = 1")
                     schema = 1
         if schema != 1:
             raise RuntimeError(f"Unsupported exhibit database schema {schema}")
         with db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if drafts:
+                db.execute(_DRAFTS)
             yield db
 
 
@@ -177,49 +186,121 @@ def version_head(exhibit_id: str, version: int, size: int) -> tuple[float, str]:
 
 
 def created_in_prompt(prompt: str, title: str) -> str | None:
-    with _database() as db:
-        row = db.execute("SELECT id FROM versions WHERE prompt=? AND creation_title=?", (prompt, title)).fetchone()
+    with _database(drafts=True) as db:
+        row = db.execute("""SELECT id FROM drafts WHERE prompt=? AND creation_title=?
+                            UNION ALL SELECT id FROM versions WHERE prompt=? AND creation_title=? LIMIT 1""",
+                         (prompt, title, prompt, title)).fetchone()
         return row[0] if row else None
 
 
 def save_checked_version(prepared: PreparedVersion, outline: dict[str, Any] | None) -> tuple[dict[str, Any], int]:
     """Commit the checked HTML, its metadata and layout as one operation."""
-    exhibit_id = prepared.meta["id"]
     with _database(write=True) as db:
-        if prepared.new:
-            if prepared.prompt and db.execute("SELECT 1 FROM versions WHERE prompt=? AND creation_title=?",
-                                              (prepared.prompt, prepared.creation_title)).fetchone():
-                raise ExhibitError("version_conflict", "This creation finished during the page check. Retry show.")
-            _create(db, prepared.meta, prepared.page)
-            version = 1
+        return _commit(db, prepared, outline)
+
+
+def _commit(db: sqlite3.Connection, prepared: PreparedVersion, outline: dict | None) -> tuple[dict, int]:
+    exhibit_id = prepared.meta["id"]
+    if prepared.new:
+        if prepared.prompt and db.execute("SELECT 1 FROM versions WHERE prompt=? AND creation_title=?",
+                                          (prepared.prompt, prepared.creation_title)).fetchone():
+            raise ExhibitError("version_conflict", "This creation finished during the page check. Retry show.")
+        _create(db, prepared.meta, prepared.page)
+        version = 1
+    else:
+        fresh = _load(db, exhibit_id)
+        latest = len(fresh["versions"])
+        owned = db.execute("SELECT number FROM versions WHERE id=? AND prompt=?",
+                           (exhibit_id, prepared.prompt)).fetchone()
+        if prepared.prompt and latest:
+            base = db.execute("SELECT page FROM versions WHERE id=? AND number=?", (exhibit_id, latest)).fetchone()
+            if owned or latest != prepared.version - 1 or base[0] != prepared.base_page:
+                raise ExhibitError("version_conflict", "The page changed during this edit. Read the latest version.")
+            if base[0] == prepared.page and fresh["title"] == prepared.meta["title"]:
+                raise ExhibitError("no_change", "The final page matches the published version. Nothing was saved.")
+        version = latest + 1
+        _insert_version(db, exhibit_id, version, prepared.page, prepared.meta["versions"][-1])
+        fresh.update(prepared.changes)
+        fresh["selected_version"] = version
+        db.execute("UPDATE exhibits SET meta=?,changed=? WHERE id=?", (_metadata(fresh), time.time(), exhibit_id))
+    db.execute("""UPDATE versions SET outline=?,prompt=?,creation_title=coalesce(creation_title,?)
+                  WHERE id=? AND number=?""", (
+        json.dumps(outline) if outline is not None else None, prepared.prompt, prepared.creation_title,
+        exhibit_id, version,
+    ))
+    return _load(db, exhibit_id), version
+
+
+def find_draft(prompt: str, exhibit_id: str | None, title: str | None, *, checkout: bool = False) -> dict | None:
+    """Get this prompt's candidate. Checking it out invalidates previous publication tokens."""
+    with _database(write=checkout, drafts=True) as db:
+        if exhibit_id:
+            row = db.execute("SELECT * FROM drafts WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
+                             (prompt, exhibit_id, "-" + exhibit_id)).fetchone()
+        elif title:
+            row = db.execute("SELECT * FROM drafts WHERE prompt=? AND creation_title=?", (prompt, title)).fetchone()
         else:
-            fresh = _load(db, exhibit_id)
-            latest = len(fresh["versions"])
-            owned = db.execute("SELECT number FROM versions WHERE id=? AND prompt=?",
-                               (exhibit_id, prepared.prompt)).fetchone()
-            if prepared.prompt and latest:
-                base = db.execute("SELECT page FROM versions WHERE id=? AND number=?", (exhibit_id, latest)).fetchone()
-                if (owned and owned[0] != latest) or latest != prepared.version - 1 or base[0] != prepared.base_page:
-                    raise ExhibitError("version_conflict", "The page changed during this edit. Read the latest version.")
-            record = prepared.meta["versions"][-1]
-            if owned:
-                version = latest
-                record = {**record, "version": version, "created": fresh["versions"][-1]["created"]}
-                db.execute("UPDATE versions SET record=?,page=?,changed=? WHERE id=? AND number=?",
-                           (json.dumps(record), prepared.page, time.time(), exhibit_id, version))
-                db.execute("DELETE FROM pictures WHERE id=? AND version=?", (exhibit_id, version))
-            else:
-                version = latest + 1
-                _insert_version(db, exhibit_id, version, prepared.page, record)
-            fresh.update(prepared.changes)
-            fresh["selected_version"] = version
-            db.execute("UPDATE exhibits SET meta=?,changed=? WHERE id=?", (_metadata(fresh), time.time(), exhibit_id))
-        db.execute("""UPDATE versions SET outline=?,prompt=?,creation_title=coalesce(creation_title,?)
-                      WHERE id=? AND number=?""", (
-            json.dumps(outline) if outline is not None else None, prepared.prompt, prepared.creation_title,
-            exhibit_id, version,
-        ))
-        return _load(db, exhibit_id), version
+            row = db.execute("SELECT * FROM drafts WHERE prompt=? ORDER BY changed DESC LIMIT 1", (prompt,)).fetchone()
+        if not row:
+            return None
+        revision = row["revision"]
+        if checkout:
+            revision = uuid.uuid4().hex
+            db.execute("UPDATE drafts SET revision=?,ready=0 WHERE prompt=? AND id=?", (revision, prompt, row["id"]))
+        return {"prepared": json.loads(row["prepared"]), "revision": revision,
+                "outline": json.loads(row["outline"]) if row["outline"] else None}
+
+
+def stage_version(prepared: PreparedVersion, outline: dict | None, previous: str | None) -> str:
+    """Store a checked candidate privately until its owner publishes it."""
+    key = prepared.meta["id"]
+    token = uuid.uuid4().hex
+    payload = json.dumps(asdict(prepared))
+    layout = json.dumps(outline) if outline is not None else None
+    with _database(write=True, drafts=True) as db:
+        if db.execute("SELECT 1 FROM versions WHERE id=? AND prompt=?", (key, prepared.prompt)).fetchone():
+            raise ExhibitError("already_published", "This exhibit already has its final version for this prompt.")
+        if previous:
+            if db.execute("""UPDATE drafts SET prepared=?,outline=?,revision=?,changed=?,ready=1
+                             WHERE prompt=? AND id=? AND revision=?""",
+                          (payload, layout, token, time.time(), prepared.prompt, key, previous)).rowcount:
+                return token
+        else:
+            # Interrupted requests can leave private drafts. Reclaim abandoned candidates after 30 days.
+            db.execute("DELETE FROM drafts WHERE changed < ?", (time.time() - 30 * 86400,))
+            try:
+                db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,1,?)",
+                           (prepared.prompt, key, prepared.creation_title, token, payload, layout, time.time()))
+                return token
+            except sqlite3.IntegrityError:
+                pass
+        raise ExhibitError("version_conflict", "A concurrent show changed this draft. Read it and retry.")
+
+
+def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, int]:
+    """Promote the requested checked draft in one transaction. Replays return the same version."""
+    from jiuwenswarm.common.exhibit.exhibits import PreparedVersion
+
+    with _database(write=True, drafts=True) as db:
+        saved = db.execute("SELECT number FROM versions WHERE id=? AND prompt=?", (exhibit_id, prompt)).fetchone()
+        if saved:
+            return _load(db, exhibit_id), saved[0]
+        row = db.execute("SELECT * FROM drafts WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
+                             (prompt, exhibit_id, "-" + exhibit_id)).fetchone()
+        if not row or not row["ready"] or row["revision"] != revision:
+            raise ExhibitError("draft_not_ready", "Publish the draft_id from the latest successful show for this exhibit.")
+        prepared = PreparedVersion(**json.loads(row["prepared"]))
+        failure = None
+        try:
+            result = _commit(db, prepared, json.loads(row["outline"]) if row["outline"] else None)
+        except ExhibitError as exc:
+            if exc.error_code not in ("version_conflict", "no_change", "exhibit_not_found"):
+                raise
+            failure = exc
+        db.execute("DELETE FROM drafts WHERE prompt=? AND id=?", (prompt, exhibit_id))
+    if failure:
+        raise failure
+    return result
 
 
 def load_exhibit_data(exhibit_id: str) -> dict[str, Any]:

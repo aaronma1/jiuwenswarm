@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from jiuwenswarm.agents.harness.common.exhibit_prompt import exhibit_session_id
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities import classify_tool
 from jiuwenswarm.agents.harness.common.tools import exhibit_tool as tool_module
 from jiuwenswarm.agents.harness.common.tools.builtin_tool_registry import _extract_specs_from_file
@@ -56,7 +57,7 @@ def test_the_card_lists_the_actions_and_is_directly_visible(tool):
     card = tool.card
     assert (card.id, card.name) == ("exhibit", "exhibit")
     actions = card.input_params["properties"]["action"]["enum"]
-    assert actions == ["show", "preset", "list", "read", "open", "delete"]
+    assert actions == ["show", "publish", "preset", "list", "read", "open", "delete"]
     assert not {"gallery", "stop"} & set(actions)
     # Progressive tool loading hides tools that don't declare an exposure.
     assert card.exposure == tool_module.ToolExposure.DIRECT
@@ -257,7 +258,7 @@ def test_the_chat_session_is_recorded_and_read_returns_where_it_came_from(tool, 
     assert read["session_history"] == {"web_a1": str(history)}
     assert call(tool, action="list")["exhibits"][0]["session_id"] == "web_a1"
     assert "session_id" not in call(tool, action="read", exhibit_id=show(tool, title="Old")["exhibit_id"])
-    assert tool_module._session_id(session("../bad")) is None and tool_module._session_id(object()) is None
+    assert exhibit_session_id(session("../bad")) is None and exhibit_session_id(object()) is None
 
 
 # ---------------------------------------------------------------- the format question
@@ -577,18 +578,42 @@ def test_one_html_version_per_user_prompt_including_refinements_and_resume(tool,
     retry = submit(title="Audit", html_file=str(file))
     assert (retry["exhibit_id"], retry["version"]) == (exhibit_id, 1)
     assert submit(exhibit_id=exhibit_id, edits=[{"old": "two", "new": "three"}])["version"] == 1
+    final = submit(exhibit_id=exhibit_id, edits=[{"old": "three", "new": "final"}])
+    assert "exhibit" not in final and exhibits.list_exhibits() == []
+
+    def publish(result):
+        return call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=result["draft_id"])
+
+    assert not publish(first)["success"]
+    assert publish(final)["exhibit"]["version"] == publish(final)["version"] == 1
+    assert submit(title="Audit", html="<p>too late</p>")["error_code"] == "already_published"
     assert len(exhibits.list_exhibits()) == 1
     v1 = exhibits.exhibit_html(exhibit_id, 1)[0]
-    assert "<p>three</p>" in v1
+    assert "<p>final</p>" in v1
     admit("query")  # A new user message in the same chat, even when it has identical wording.
     assert submit(exhibit_id=exhibit_id, html=v1)["error_code"] == "no_change"
     assert submit(exhibit_id=exhibit_id, edits=[{"old": "missing", "new": "four"}])["success"] is False
     assert call(tool, session=chat, action="open", exhibit_id=exhibit_id)["version"] == 1
-    assert submit(exhibit_id=exhibit_id, edits=[{"old": "three", "new": "four"}])["version"] == 2
-    assert submit(exhibit_id=exhibit_id, edits=[{"old": "four", "new": "five"}])["version"] == 2
+    assert submit(exhibit_id=exhibit_id, edits=[{"old": "final", "new": "four"}])["version"] == 2
+    second = submit(exhibit_id=exhibit_id, edits=[{"old": "four", "new": "five"}])
+    assert not submit(exhibit_id=exhibit_id, edits=[{"old": "missing", "new": "error"}])["success"]
+    assert publish(second)["error_code"] == "draft_not_ready"
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+    assert call(tool, session=chat, action="read", exhibit_id=exhibit_id, include_html=True)["status"] == "draft"
+    second = submit(exhibit_id=exhibit_id, html="<p>five</p>")
+    assert publish(second)["version"] == 2
     admit("steering")
-    assert submit(exhibit_id=exhibit_id, edits=[{"old": "five", "new": "six"}])["version"] == 3
+    assert publish(submit(exhibit_id=exhibit_id, edits=[{"old": "five", "new": "six"}]))["version"] == 3
     assert exhibits.exhibit_html(exhibit_id, 1)[0] == v1
     assert "<p>five</p>" in exhibits.exhibit_html(exhibit_id, 2)[0]
     assert "<p>six</p>" in exhibits.exhibit_html(exhibit_id, 3)[0]
     assert [v["version"] for v in exhibits.load_meta(exhibit_id)["versions"]] == [1, 2, 3]
+
+
+def test_show_requires_exhibit_storage_for_interactive_notes(tool):
+    result = call(tool, action="show", title="Shift", html='<button onclick="localStorage.setItem(1,2)">Save</button>')
+    assert result["error_code"] == "unsupported_storage" and "await window.exhibit.set" in result["error"]
+    assert exhibits.list_exhibits() == []
+    assert call(tool, action="show", title="Shift", html="""<p>Example: localStorage.setItem(key, value)</p>
+        <script type="application/json">{"lesson":"localStorage.getItem(1)"}</script>
+        <script>const help = "localStorage.setItem()";</script>""")["success"]

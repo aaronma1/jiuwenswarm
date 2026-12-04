@@ -329,7 +329,8 @@ async def test_live_new_exhibit_asks_format_then_saves_it(live):
     assert skill_results, "skill_tool never loaded the exhibit instructions from the installed catalog"
 
     # The result carries the block the chat card reads, and the store holds what it names.
-    block = shown[-1]["exhibit"]
+    assert all(o.get("status") == "draft" and "exhibit" not in o for o in shown)
+    block = turn.exhibit_outputs("publish")[-1]["exhibit"]
     assert set(block) >= {"exhibit_id", "version", "title", "view"}, block
     assert block["view"] == "slides", block
     exhibits = live.exhibits()
@@ -360,7 +361,8 @@ async def test_live_edit_adds_a_version_without_asking(live):
     assert not turn.exhibit_questions(), turn.questions
     assert [m["id"] for m in live.exhibits()] == [exhibit_id], live.exhibits()
     shown = turn.shown()
-    assert shown and shown[-1]["exhibit"]["exhibit_id"] == exhibit_id, turn.exhibit_outputs()
+    assert shown and all("exhibit" not in o for o in shown)
+    assert turn.exhibit_outputs("publish")[-1]["exhibit"]["exhibit_id"] == exhibit_id, turn.exhibit_outputs()
     meta = live.exhibits()[0]
     latest = max(v["version"] for v in meta["versions"])
     assert latest == 2, meta

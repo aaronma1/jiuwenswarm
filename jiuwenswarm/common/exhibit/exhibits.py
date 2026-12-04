@@ -100,6 +100,17 @@ def resolve_exhibit_id(value: Any) -> Any:
     return find_exhibit(value) or value.strip()
 
 
+def find_draft(prompt: str, exhibit_id: Any, title: Any, *, checkout: bool = False) -> dict | None:
+    """Look up a candidate by the ID or normalized creation title within its owning prompt."""
+    key = exhibit_id.strip() if isinstance(exhibit_id, str) else None
+    if key:
+        match = _CODE_RE.match(key) or _CODE_IN_TEXT_RE.search(key)
+        if match:
+            key = match.group(1).lower()
+    name = " ".join(title.split()).casefold() if isinstance(title, str) else None
+    return store.find_draft(prompt, key, name, checkout=checkout)
+
+
 def new_exhibit_id(title: str) -> str:
     """A new id: the title as a slug plus a random six-character code that no other exhibit uses."""
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-") or "exhibit"
@@ -386,6 +397,7 @@ class PreparedVersion:
 def prepare_version(
     title: Any, html: Any, exhibit_id: Any = None, summary: Any = None, session_id: str | None = None,
     first_view: str | None = None, *, prompt: str | None = None, edit_base: str | None = None,
+    previous: PreparedVersion | None = None,
 ) -> PreparedVersion:
     """A page as a new exhibit, or as the next version of an existing one, ready to check and then commit.
 
@@ -421,13 +433,20 @@ def prepare_version(
     changes: dict[str, Any] = {}
     creation_title = None
     base_page = None
-    if prompt and not exhibit_id and isinstance(title, str) and title.strip():
+    if previous:
+        exhibit_id = previous.meta["id"]
+        creation_title = previous.creation_title
+        if isinstance(title, str) and " ".join(title.split()).casefold() == creation_title:
+            title = None
+    elif prompt and not exhibit_id and isinstance(title, str) and title.strip():
         creation_title = " ".join(title.split()).casefold()
         exhibit_id = store.created_in_prompt(prompt, creation_title)
         if exhibit_id:
-            title = None  # Keep the display title, including any duplicate-title suffix.
+            if store.exists(exhibit_id):
+                raise ExhibitError("already_published", "This prompt already published the exhibit.")
+            raise ExhibitError("version_conflict", "Another show created this draft. Retry using its exhibit_id.")
     if exhibit_id:
-        meta = load_meta(exhibit_id)
+        meta = previous.meta if previous else load_meta(exhibit_id)
         if "view" not in meta:  # made before 0.4.1: open in its old format's view
             changes["view"] = view_for_kind(exhibit_kind(meta))
         # The same page again: agents meaning to change an exhibit re-sent its unchanged file, up to 4 times
@@ -437,13 +456,13 @@ def prepare_version(
         renamed = isinstance(title, str) and title.strip() and title.strip() != meta.get("title")
         if latest:
             try:
-                base_page = store.load_exhibit_html(meta["id"], latest)
+                base_page = previous.page if previous else store.load_exhibit_html(meta["id"], latest)
                 same = not renamed and base_page == wrap_document(html, meta["title"])
             except OSError:
                 same = False
             if edit_base is not None and base_page != edit_base:
                 raise ExhibitError("version_conflict", "The page changed during this edit. Read the latest version.")
-            if same:
+            if same and not previous:
                 raise ExhibitError(
                     "no_change",
                     f"Nothing was saved: this page is exactly version {latest}, the latest, so the change you "
@@ -471,6 +490,11 @@ def prepare_version(
         changes["summary"] = derive_summary(html, meta["title"])
     changes["updated"] = now()
     meta.update(changes)
+    if previous:
+        meta["versions"] = meta["versions"][:-1]
+        new = previous.new
+        changes = {**previous.changes, **changes}
+        base_page = previous.base_page
     version = len(meta["versions"]) + 1
     meta["versions"] = [*meta["versions"], {"version": version, "created": now(), "preset": kind,
                                             **({"session_id": session_id} if session_id else {})}]

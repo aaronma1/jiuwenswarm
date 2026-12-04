@@ -10,7 +10,6 @@ modules:
   - jiuwenswarm/channels/web/frontend/src/features/exhibits
 files:
   - jiuwenswarm/common/exhibit/store/store_local.py
-  - jiuwenswarm/common/exhibit/store/migrate_files.py
   - jiuwenswarm/agents/harness/common/tools/exhibit_tool.py
   - jiuwenswarm/agents/harness/common/rails/exhibit_format_rail.py
   - jiuwenswarm/channels/web/frontend/src/features/exhibits/galleryModel.ts
@@ -24,3 +23,7 @@ The user requested a branch from the HTML workflow in develop at `2ded23fde`. Th
 The local store imports existing exhibits in one transaction. Keeping the HTML as authored preserves interactive pages, existing links, and historical exports. A unique database constraint associates each prompt with at most one version per exhibit. The format rail retains prompt identity across the existing preset dialog. Each successful show still returns a usable chat card. Cached gallery pictures account for refinements with the same version number.
 
 The exhibit Python suites exercise the tool, prompt rail, store, gateway, browser checks and exports. Regression coverage includes one creation followed by several refinements, a subsequent edit, a steering message, stale writes, both import layouts, rollback and reopening the database. The frontend exhibit viewer tests cover the thumbnail cache key. The opt-in real-model scenarios also assert one version for creation and one for the next edit. External model execution is outside the verification recorded here.
+
+## Final-only publication
+
+The development branch now starts directly in SQLite. The earlier filesystem import was removed at the user's request before deployment. The initial per-show gallery update has also been superseded. Checked candidates stay private until explicit publication. A failed refinement invalidates earlier draft tokens. The regression suites exercise retries through the format rail, publication replay and stale concurrent edits. The authoring tool reports unsupported browser storage calls with the exhibit persistence API needed to correct the page.
