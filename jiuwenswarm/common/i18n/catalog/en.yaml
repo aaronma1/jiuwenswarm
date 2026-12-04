@@ -43,7 +43,7 @@ enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved;
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
 
 # Exhibit format rail: preset and delete questions shown to the user.
-exhibit.preset_question: "How would you like to view this exhibit (you can change this later)?"
+exhibit.preset_question: "Which format should this exhibit be (this can't be changed later)?"
 exhibit.preset_header: "Exhibit"
 exhibit.freeform: "Freeform"
 exhibit.freeform_desc: "Opens as one scrolling page, exportable as HTML or PNG"

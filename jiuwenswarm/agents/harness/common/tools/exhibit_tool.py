@@ -22,8 +22,9 @@ _MAX_READ_CHARS = 100_000
 _ACTIONS = ("show", "preset", "list", "read", "open", "delete")
 NOT_CHECKED_NOTE = "Page not checked: no Chromium-based browser found"
 
-# The format question: the user picks how a new exhibit first opens. The agent always writes one page, and the
-# viewer shows it as that page, as slides or as document pages (the user can switch). Before 0.4.1 these were
+# The format question: the user picks a new exhibit's format. The agent always writes one page, and the viewer
+# shows it as that page, as slides or as document pages, whichever was picked: formats are fixed once the exhibit is
+# made and never convert to one another (a different format is a new exhibit). Before 0.4.1 these were
 # presets, ready-made starting pages; exhibits made from them still open as they were made. ("none" was the old
 # name for freeform; old names are still accepted.)
 _PRESETS = {
@@ -37,8 +38,8 @@ _PRESET_ALIASES = {"none": "freeform", "no preset": "freeform", "free-form": "fr
                    "graphs": "freeform", "charts & graphs": "freeform", "charts and graphs": "freeform"}
 _VIEW_OPENS = {"page": "as one scrolling page", "slides": "as slides", "document": "as document pages"}
 _FREEFORM_NEXT = (
-    "Write the page yourself, following the exhibit instructions, then call show with it. The viewer can show it as "
-    "one page, as slides or as document pages, so write it in sections under headings, one idea per section. "
+    "Write the page yourself, following the exhibit instructions, then call show with it. Write it in sections under "
+    "headings, one idea per section: the Slides and Document formats cut it into slides or pages at the headings. "
     "For charts, call exhibit.chart(element, spec), picking the type from the reader's question (the table under "
     "Charts: line, bar, dot, histogram, boxplot, heatmap, calendar, waterfall, pie, treemap, sunburst, funnel, "
     "sankey, radar, scatter, candlestick), e.g. "
@@ -85,7 +86,7 @@ def _version_input(inputs: dict[str, Any]) -> int | None:
 
 
 def _block_view(meta: dict[str, Any], kind: str) -> str:
-    """The view the exhibit opens in: the last one it was shown in, or the one an old preset's kind implies."""
+    """The view the exhibit is shown in: its fixed format, or the one an old preset's kind implies."""
     return exhibits.exhibit_view(meta) if kind == "freeform" else exhibits.view_for_kind(kind)
 
 
@@ -279,7 +280,7 @@ def _delete(inputs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _preset(name: Any, session_id: str | None = None) -> dict[str, Any]:
-    """The format question's answer: remembered as the view the next new exhibit opens in."""
+    """The format question's answer: remembered as the next new exhibit's format (the only view it's shown in)."""
     if name in (None, ""):
         return {
             "presets": [{"name": key, "use_for": text} for key, text in _PRESETS.items()],
@@ -292,7 +293,8 @@ def _preset(name: Any, session_id: str | None = None) -> dict[str, Any]:
     view = _PRESET_VIEWS[key]
     _FIRST_VIEW[session_id or ""] = (time.monotonic(), view)
     return {"preset": key, "view": view,
-            "next": f"The exhibit will open {_VIEW_OPENS[view]} (the user can switch views). " + _FREEFORM_NEXT}
+            "next": f"The exhibit will be shown {_VIEW_OPENS[view]}. This is its format for good: it can't be "
+                    "switched or converted later. " + _FREEFORM_NEXT}
 
 
 def _run(inputs: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:

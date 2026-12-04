@@ -278,13 +278,15 @@ def _mold_document() -> str:
     return _style("mold", "mold-document.css") + "\n<script>" + _text("mold-document.js") + "</script>"
 
 
-def mold_scripts(mold: str, view: bool = False) -> str:
+def mold_scripts(mold: str, view: bool = False, thumbnail: bool = False) -> str:
     """What a page gets to be laid out as slides or document pages.
 
     Args:
         mold: "slides" or "document".
         view: True for the viewer's Slides and Document views, where the slides are shown one at a time with the
             deck controls and the page sends thumbnails; False for a printed copy.
+        thumbnail: With view, a gallery picture of the view: the first slide or page, with no controls and no
+            thumbnails sent.
 
     Raises:
         KeyError: The mold isn't "slides" or "document".
@@ -296,8 +298,8 @@ def mold_scripts(mold: str, view: bool = False) -> str:
     else:
         raise KeyError(mold)
     if view and mold == "slides":
-        scripts = "<script>window.__exhibitMoldView = true</script>" + scripts + _slides_script(False)
-    if view:
+        scripts = "<script>window.__exhibitMoldView = true</script>" + scripts + _slides_script(thumbnail)
+    if view and not thumbnail:
         scripts += _script("thumbs.js")
     return scripts
 
@@ -431,6 +433,21 @@ def inject_bridge(page: str, thumbnail: bool = False, check: bool = False, exhib
         scripts += _items_script(lang)
     scripts += _preset_scripts(page, thumbnail)
     return insert_in_head(page, scripts)
+
+
+def picture_page(page: str, view: str, *, exhibit_id: str, lib_base: str) -> str:
+    """A calm copy of the page for the gallery, in the exhibit's format: a freeform page in the Slides or Document
+    format shows its first slide or page, as the viewer opens it (pages made from an old preset draw their own).
+
+    Args:
+        page: The exhibit's HTML document.
+        view: The exhibit's format (exhibits.fixed_view): "page", "slides" or "document".
+        exhibit_id: The exhibit, whose saved data the copy shows.
+        lib_base: The URL the libraries are loaded from (see inject_bridge).
+    """
+    if view in ("slides", "document") and exhibits.page_kind(page) == "":
+        page = insert_in_head(page, mold_scripts(view, view=True, thumbnail=True))
+    return inject_bridge(page, thumbnail=True, snapshot=True, exhibit_id=exhibit_id, lib_base=lib_base)
 
 
 def prepare_page(page: str, view: str = "page", *, check: bool = False, outline: bool = False,

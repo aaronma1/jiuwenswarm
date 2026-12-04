@@ -320,6 +320,8 @@ def test_molds_lay_a_freeform_page_out_as_slides_or_document_pages():
     assert "exhibit-thumbs-request" in view
     assert "const standalone = parent === window, thumbnail = false" in view  # the deck controls
     assert "exhibit-thumbs-request" in kit.mold_scripts("document", view=True)
+    picture = kit.mold_scripts("slides", view=True, thumbnail=True)  # a gallery picture: no controls, no thumbnails
+    assert "const standalone = parent === window, thumbnail = true" in picture and "exhibit-thumbs-request" not in picture
     with pytest.raises(KeyError):
         kit.mold_scripts("poster")
     for block in _script_blocks(slides + document + view):

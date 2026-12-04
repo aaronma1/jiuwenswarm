@@ -121,7 +121,7 @@ export function updateExhibit(
   return webRequest<ExhibitMeta & { pinned: boolean }>('exhibit.update', { exhibit_id: exhibitId, ...patch }, REQUEST_OPTIONS);
 }
 
-/** 'freeform' or the kind of an old preset; a freeform exhibit last shown as slides or a document reads as that. */
+/** 'freeform' or the kind of an old preset; a freeform exhibit in the slides or document format reads as that. */
 export type ExhibitDisplayKind = 'freeform' | 'slides' | 'document' | 'charts';
 
 export interface ExhibitSummary {

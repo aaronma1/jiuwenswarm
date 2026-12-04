@@ -71,6 +71,17 @@
     // height, a diagram is drawn at the size that fits it (growing up to larger labels, never below
     // readable ones unless it's alone and must). Slides with several pictures keep them as they are.
     const layout = window.__exhibitDiagramLayout;
+    // A kit chart's height is the slide's to set: boxes the page put around it give up their own heights (a
+    // wrapper with min-height:400px kept a squeezed chart's slide overflowing, 2026-12-04).
+    if (window.__exhibitChartInfo) {
+      for (const el of window.__exhibitChartInfo.keys()) {
+        const body = el.closest(".exhibit-slide-body");
+        for (let box = el.parentElement; body && box && box !== body; box = box.parentElement) {
+          box.style.setProperty("min-height", "0", "important");
+          box.style.setProperty("height", "auto", "important");
+        }
+      }
+    }
     const picture = (body) => {
       const diagrams = layout ? [...body.querySelectorAll(".exhibit-diagram-wrap")].filter((w) => w.querySelector(".exhibit-diagram-box svg")) : [];
       const charts = window.__exhibitChartInfo ? [...window.__exhibitChartInfo.keys()].filter((el) => body.contains(el)) : [];
@@ -78,7 +89,22 @@
       return diagrams.length ? { kind: "diagram", el: diagrams[0], box: diagrams[0].querySelector(".exhibit-diagram-box") }
                              : { kind: "chart", el: charts[0] };
     };
-    const roomFor = (body, el) => body.clientHeight - (body.scrollHeight - el.getBoundingClientRect().height) - 2;
+    // The room a picture has: the body's height less what the rest of it takes, with the body at its content's
+    // own height while it is measured, as reveal.js's getRemainingHeight sets the parent's height to auto for
+    // r-stretch. (body.scrollHeight never goes below the body's own height, so a picture shorter than its room
+    // read its own height as its room and never grew: a chart squeezed beside text and then moved to a slide of
+    // its own stayed squeezed, 2026-12-04.)
+    const roomFor = (body, el) => {
+      const room = body.clientHeight;
+      const kept = ["flex", "height"].map((p) => [p, body.style.getPropertyValue(p), body.style.getPropertyPriority(p)]);
+      body.style.setProperty("flex", "none");
+      body.style.setProperty("height", "auto", "important");
+      const rest = body.scrollHeight - el.getBoundingClientRect().height;
+      for (const [p, value, priority] of kept) {
+        if (value) body.style.setProperty(p, value, priority); else body.style.removeProperty(p);
+      }
+      return room - rest - 2;
+    };
     const stretch = (s, force) => {
       const pic = picture(s.body);
       if (!pic) return false;

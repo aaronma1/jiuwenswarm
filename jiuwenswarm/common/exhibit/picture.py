@@ -123,8 +123,8 @@ def _make(exhibit_id: str, version: int, dark: bool) -> dict[str, Any] | None:
         if version != exhibits.selected_version(exhibits.load_meta(exhibit_id)):
             return None  # edited, or another version picked, while this waited: the picture is of that one now
         page, _ = exhibits.exhibit_html(exhibit_id, version)
-        html = check.file_page(kit.inject_bridge(page, thumbnail=True, snapshot=True, exhibit_id=exhibit_id,
-                                                 lib_base=check.FILE_LIB_BASE))
+        view = exhibits.fixed_view(exhibits.load_meta(exhibit_id), version)  # pictured in its own format
+        html = check.file_page(kit.picture_page(page, view, exhibit_id=exhibit_id, lib_base=check.FILE_LIB_BASE))
         with tempfile.TemporaryDirectory(prefix="exhibit-picture-", ignore_cleanup_errors=True) as work:
             source, shot = Path(work) / "page.html", Path(work) / "picture.png"
             source.write_text(html, encoding="utf-8")

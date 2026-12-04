@@ -62,6 +62,8 @@ def _failure(error: ExhibitError) -> _BadRequest:
         return _BadRequest("exhibit_not_found", "Exhibit not found.")
     if error.error_code == "too_large":
         return _BadRequest("data_too_large", "Saved data for this exhibit would be over 1 MB.")
+    if error.error_code == "view_fixed":
+        return _BadRequest("view_fixed", error.error)
     return _invalid(error.error)
 
 
@@ -131,10 +133,6 @@ def _kind_for_viewer(kind: str) -> str:
     return kind if kind in ("slides", "document") else ""
 
 
-def _effective_view(kind: str, requested: str) -> str:
-    return exhibits.view_for_kind(kind) if kind in ("slides", "document") else requested
-
-
 def _meta_payload(meta: dict[str, Any]) -> dict[str, Any]:
     kind = _kind_for_viewer(exhibits.exhibit_kind(meta))
     versions = []
@@ -147,7 +145,7 @@ def _meta_payload(meta: dict[str, Any]) -> dict[str, Any]:
         "exhibit_id": meta["id"],
         "title": meta.get("title", ""),
         "kind": kind,
-        "view": _effective_view(kind, exhibits.exhibit_view(meta)),
+        "view": exhibits.fixed_view(meta),  # the exhibit's format: the viewer has no other view
         "versions": versions,
         "latest": len(versions),
         # The version the viewer opens: the one the user last picked, else the latest.
@@ -289,9 +287,9 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         if fmt not in export.FORMATS:
             raise _invalid("format must be html, pdf, md or md-zip")
         version = _version(params.get("version"))
-        view = params.get("view")
-        if view is not None:
-            _view(view)
+        if params.get("view") is not None:
+            _view(params["view"])  # checked, then ignored: an exhibit exports only in its own format
+        view = exhibits.fixed_view(exhibits.load_meta(exhibit_id), version)
         item = params.get("item")
         if item is not None and not isinstance(item, str):
             raise _invalid("item must be a string")
@@ -344,21 +342,20 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         version = _version(params.get("version"))
         origin = _lib_origin(params.get("lib_base"))
         meta = exhibits.load_meta(exhibit_id)
-        view = _view(params["view"]) if params.get("view") is not None else exhibits.exhibit_view(meta)
+        if params.get("view") is not None:
+            _view(params["view"])  # checked, then ignored: the page is only ever shown in the exhibit's format
         # No version: the one the user last picked (exhibits.selected_version).
         page, number = exhibits.exhibit_html(exhibit_id, exhibits.selected_version(meta) if version is None else version)
         kind = _kind_for_viewer(exhibits.exhibit_kind(meta, number))
-        view = _effective_view(kind, view)
+        view = exhibits.fixed_view(meta, number)
         lang = params.get("lang", "en")
         if not isinstance(lang, str) or len(lang) > 16:
             raise _invalid("lang must be a language code")
         lang = lang.split("-")[0].lower()
         if _flag(params, "thumbnail"):
-            # The gallery's live preview, when no picture can be made: a calm copy of the page view that reads a
-            # copy of the saved data and keeps nothing it writes.
-            view = "page"
-            prepared = kit.inject_bridge(page, thumbnail=True, snapshot=True, exhibit_id=exhibit_id,
-                                         lib_base=params["lib_base"])
+            # The gallery's live preview, when no picture can be made: a calm copy of the exhibit in its format
+            # that reads a copy of the saved data and keeps nothing it writes.
+            prepared = kit.picture_page(page, view, exhibit_id=exhibit_id, lib_base=params["lib_base"])
         else:
             prepared = kit.prepare_page(page, view, lib_base=params["lib_base"], lang=lang)
         return {
