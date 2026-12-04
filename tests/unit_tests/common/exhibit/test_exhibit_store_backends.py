@@ -1,9 +1,8 @@
-"""Tests for the exhibit store's backends: one contract for local and remote, and converting the first built-in layout."""
+"""Tests for the exhibit store's backends: one contract for local and remote,."""
 
 from __future__ import annotations
 
 import inspect
-import json
 from pathlib import Path
 
 import pytest
@@ -41,64 +40,59 @@ def test_a_version_is_created_once_and_never_replaced(root):
     assert "v1" in exhibits.exhibit_html(meta["id"], 1)[0]
 
 
-def _old_exhibit(root: Path, exhibit_id: str, versions: int, *, ui: dict | None = None, outline: bool = False) -> Path:
-    """An exhibit as the first built-in release saved it."""
-    folder = root / exhibit_id
-    folder.mkdir(parents=True)
-    records = [{"version": n, "created": f"2026-12-0{n}T00:00:00+00:00", "preset": "freeform"} for n in
-               range(1, versions + 1)]
-    meta = {"id": exhibit_id, "title": exhibit_id.title(), "created": "2026-12-01T00:00:00+00:00", "view": "page",
-            "versions": records}
-    (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    for n in range(1, versions + 1):
-        (folder / f"v{n}.html").write_text(f"<p>{exhibit_id} v{n}</p>", encoding="utf-8")
-    if outline:
-        (folder / "outline-v1.json").write_text(json.dumps({"build": "b", "outline": {"pages": []}}), encoding="utf-8")
-    if ui is not None:
-        (folder / "ui.json").write_text(json.dumps(ui), encoding="utf-8")
-    (folder / "data.json").write_text('{"k": 1}', encoding="utf-8")
-    return folder
+def test_store_reads_only_sqlite(root):
+    root.mkdir()
+    (root / "gallery.json").write_text("{", encoding="utf-8")
+    assert exhibits.list_exhibits() == [] and exhibits.pinned_ids() == []
+    assert exhibits.save_version("New", "<p>one</p>")[1] == 1
 
 
-def test_exhibits_in_the_first_built_in_layout_are_converted_once(root, monkeypatch):
-    monkeypatch.setattr(store_local, "_converted", set())
-    _old_exhibit(root, "report-aaaaaa", 2, ui={"view": "slides", "pinned_at": "2026-12-02T00:00:02"}, outline=True)
-    _old_exhibit(root, "deck-bbbbbb", 1, ui={"pinned_at": "2026-12-02T00:00:01"})
-    _old_exhibit(root, "plain-cccccc", 1)
-
-    metas = {m["id"]: m for m in exhibits.list_exhibits()}
-    assert set(metas) == {"report-aaaaaa", "deck-bbbbbb", "plain-cccccc"}
-    report = root / "report-aaaaaa"
-    assert [v["version"] for v in metas["report-aaaaaa"]["versions"]] == [1, 2]
-    assert metas["report-aaaaaa"]["versions"][1]["created"] == "2026-12-02T00:00:00+00:00"  # the record moved too
-    assert exhibits.exhibit_html("report-aaaaaa", 2)[0] == "<p>report-aaaaaa v2</p>"
-    assert exhibits.load_outline("report-aaaaaa", 1) == {"build": "b", "outline": {"pages": []}}
-    assert exhibits.exhibit_view(metas["report-aaaaaa"]) == "slides"  # ui.json's view, now in the record
-    assert exhibits.pinned_ids() == ["deck-bbbbbb", "report-aaaaaa"]  # earliest pinned first
-    assert exhibits.read_data("report-aaaaaa") == {"k": 1}
-    assert sorted(p.name for p in report.iterdir()) == ["data.json", "meta.json", "versions"]
-    assert "versions" not in json.loads((report / "meta.json").read_text(encoding="utf-8"))
-    backup = root / ".backup-old-layout" / "report-aaaaaa"
-    assert (backup / "v1.html").is_file() and (backup / "ui.json").is_file()  # copied before it was changed
-    assert exhibits.find_exhibit("#aaaaaa") == "report-aaaaaa"
+def test_overlapping_checks_and_late_retries_preserve_the_final_pages(root):
+    first = exhibits.prepare_version("Audit", "<h1>One</h1>", prompt="first")
+    duplicate = exhibits.prepare_version("Audit", "<h1>Two</h1>", prompt="first")
+    saved, _ = exhibits.commit_version(first)
+    exhibit_id = saved["id"]
+    with pytest.raises(exhibits.ExhibitError, match="Retry show"):
+        exhibits.commit_version(duplicate)
+    early = exhibits.prepare_version(None, "<h1>Early</h1>", exhibit_id, prompt="second")
+    late = exhibits.prepare_version(None, "<h1>Late</h1>", exhibit_id, prompt="third")
+    revision = store.stage_version(early, None, None)
+    assert store.publish_draft("third", exhibit_id, store.stage_version(late, None, None))[1] == 2
+    with pytest.raises(exhibits.ExhibitError, match="page changed"):
+        store.publish_draft("second", exhibits.code(exhibit_id), revision)
+    assert store.find_draft("second", exhibit_id, None) is None
+    assert "One" in exhibits.exhibit_html(exhibit_id, 1)[0]
+    assert "Late" in exhibits.exhibit_html(exhibit_id, 2)[0]
 
 
-def test_a_cut_short_conversion_carries_on(root, monkeypatch):
-    monkeypatch.setattr(store_local, "_converted", set())
-    folder = _old_exhibit(root, "half-dddddd", 2, ui={"pinned_at": "2026-12-02T00:00:01"})
-    # As far as an earlier run got: version 1 moved, the rest not.
-    (folder / "versions" / "1").mkdir(parents=True)
-    (folder / "v1.html").replace(folder / "versions" / "1" / "page.html")
-    (folder / "versions" / "1" / "meta.json").write_text('{"version": 1, "preset": "freeform"}', encoding="utf-8")
-    assert [v["version"] for v in exhibits.load_meta("half-dddddd")["versions"]] == [1, 2]
-    assert exhibits.exhibit_html("half-dddddd", 2)[0] == "<p>half-dddddd v2</p>"
-    assert exhibits.pinned_ids() == ["half-dddddd"]
-    assert not (folder / "ui.json").exists()
+def test_delete_removes_each_prompts_draft_and_rejects_an_edit_still_being_checked(root):
+    saved, _ = exhibits.save_version("Audit", "<p>Published</p>")
+    exhibit_id = saved["id"]
+    for prompt in ("morning", "evening"):
+        edit = exhibits.prepare_version(None, "<p>Draft</p>", exhibit_id, prompt=prompt)
+        store.stage_version(edit, None, None)
+    unfinished = exhibits.prepare_version(None, "<p>Checking</p>", exhibit_id, prompt="late")
+    other = exhibits.prepare_version("Other", "<p>Unrelated</p>", prompt="morning")
+    store.stage_version(other, None, None)
+
+    exhibits.delete_exhibit(exhibit_id)
+
+    for prompt in ("morning", "evening"):
+        assert store.find_draft(prompt, exhibit_id, None) is None
+    with pytest.raises(exhibits.ExhibitError) as failure:
+        store.stage_version(unfinished, None, None)
+    assert failure.value.error_code == "exhibit_not_found"
+    assert store.find_draft("late", exhibit_id, None) is None
+    assert store.find_draft("morning", other.meta["id"], None) is not None
 
 
-def test_new_exhibits_are_not_touched_by_the_conversion(root, monkeypatch):
-    monkeypatch.setattr(store_local, "_converted", set())
-    meta, _ = exhibits.save_version("New", "<p>x</p>")
-    monkeypatch.setattr(store_local, "_converted", set())  # as in a new process
-    assert exhibits.load_meta(meta["id"])["versions"][0]["version"] == 1
-    assert not (root / ".backup-old-layout").exists()
+def test_publish_and_replay_by_short_code_return_one_version_and_remove_the_draft(root):
+    draft = exhibits.prepare_version("Short code", "<p>Page</p>", prompt="create")
+    exhibit_id = draft.meta["id"]
+    code = exhibits.code(exhibit_id)
+    token = store.stage_version(draft, None, None)
+
+    for ref in (code, code, exhibit_id):
+        meta, version = store.publish_draft("create", ref, token)
+        assert (meta["id"], version, len(meta["versions"])) == (exhibit_id, 1, 1)
+        assert store.find_draft("create", exhibit_id, None) is None

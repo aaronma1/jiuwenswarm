@@ -57,9 +57,10 @@ test('without pictures, live pages are shown inside the window only and nothing 
   assert.deepEqual(plan.ask, []);
 });
 
-test('picture keys separate versions and colour schemes', () => {
-  assert.notEqual(pictureKey('a-1', 1, false), pictureKey('a-1', 2, false));
-  assert.notEqual(pictureKey('a-1', 1, false), pictureKey('a-1', 1, true));
+test('picture keys separate versions, same-prompt edits and colour schemes', () => {
+  assert.notEqual(pictureKey('a-1', 1, false, 'first'), pictureKey('a-1', 2, false, 'first'));
+  assert.notEqual(pictureKey('a-1', 1, false, 'first'), pictureKey('a-1', 1, true, 'first'));
+  assert.notEqual(pictureKey('a-1', 1, false, 'first'), pictureKey('a-1', 1, false, 'refined'));
 });
 
 test('the list has every exhibit; the first also get cards, one row of them; a search shows only rows', () => {

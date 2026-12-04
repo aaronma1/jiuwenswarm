@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from jiuwenswarm.agents.harness.common.exhibit_prompt import exhibit_session_id
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities import classify_tool
 from jiuwenswarm.agents.harness.common.tools import exhibit_tool as tool_module
 from jiuwenswarm.agents.harness.common.tools.builtin_tool_registry import _extract_specs_from_file
@@ -56,7 +57,7 @@ def test_the_card_lists_the_actions_and_is_directly_visible(tool):
     card = tool.card
     assert (card.id, card.name) == ("exhibit", "exhibit")
     actions = card.input_params["properties"]["action"]["enum"]
-    assert actions == ["show", "preset", "list", "read", "open", "delete"]
+    assert actions == ["show", "publish", "preset", "list", "read", "open", "delete"]
     assert not {"gallery", "stop"} & set(actions)
     # Progressive tool loading hides tools that don't declare an exposure.
     assert card.exposure == tool_module.ToolExposure.DIRECT
@@ -112,7 +113,7 @@ def test_show_creates_an_exhibit_and_returns_the_exhibit_block(tool, root):
     for gone in ("url", "opened", "gallery_url", "thumbnail", "pinned", "tabs", "path"):
         assert gone not in result
     assert "<html" not in json.dumps(result)  # the block never carries the page
-    assert "<!doctype html>" in (root / result["exhibit_id"] / "versions" / "1" / "page.html").read_text(encoding="utf-8")
+    assert "<!doctype html>" in exhibits.exhibit_html(result["exhibit_id"], 1)[0]
     assert "note" not in result  # a clean page, and the check is off
 
 
@@ -257,7 +258,7 @@ def test_the_chat_session_is_recorded_and_read_returns_where_it_came_from(tool, 
     assert read["session_history"] == {"web_a1": str(history)}
     assert call(tool, action="list")["exhibits"][0]["session_id"] == "web_a1"
     assert "session_id" not in call(tool, action="read", exhibit_id=show(tool, title="Old")["exhibit_id"])
-    assert tool_module._session_id(session("../bad")) is None and tool_module._session_id(object()) is None
+    assert exhibit_session_id(session("../bad")) is None and exhibit_session_id(object()) is None
 
 
 # ---------------------------------------------------------------- the format question
@@ -306,7 +307,7 @@ def test_exhibits_made_from_old_presets_keep_working_and_open_in_their_view(tool
     # No format to keep any more: an old deck's next version can be any page, and it opens in Slides.
     meta = exhibits.load_meta(deck["exhibit_id"])
     meta.pop("view", None)
-    (root / deck["exhibit_id"] / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    exhibits.store.save_meta(meta)
     edited = show(tool, exhibit_id=deck["exhibit_id"], html="<h1>Q3</h1><h2>One</h2><p>a</p>")
     assert edited["view"] == "slides" and exhibits.load_meta(deck["exhibit_id"])["view"] == "slides"
     assert show(tool, exhibit_id=doc["exhibit_id"], html=deck_page)["success"]
@@ -426,7 +427,8 @@ def test_a_page_that_breaks_the_page_rules_is_never_saved(tool, root, monkeypatc
     assert f"call show with exhibit_id {first['exhibit_id']} and edits" in message["error"]
     meta = exhibits.load_meta(first["exhibit_id"])
     assert (len(meta["versions"]), meta["title"]) == (1, "Test exhibit")
-    assert not (root / first["exhibit_id"] / "versions" / "2").exists()  # nothing was written
+    with pytest.raises(FileNotFoundError):
+        exhibits.store.load_exhibit_html(first["exhibit_id"], 2)
 
 
 def test_the_text_of_a_refused_page_is_remembered_and_lost_text_is_reported(tool, monkeypatch, tmp_path):
@@ -547,3 +549,106 @@ async def test_the_config_switch_gates_the_tools_registration(monkeypatch, enabl
     if enabled:
         assert registered[0] is tool_module.get_exhibit_tool()  # one shared tool for every agent
         assert any(card is registered[0].card for card in cards)
+
+
+def test_one_html_version_per_user_prompt_including_refinements_and_resume(tool, tmp_path):
+    from openjiuwen.core.session.agent import Session
+    from jiuwenswarm.agents.harness.common.rails.exhibit_format_rail import ExhibitFormatRail
+
+    chat = Session(session_id="web_exhibit_test")
+    rail = ExhibitFormatRail()
+
+    def admit(source):
+        if source != "steering":
+            query = "work on the audit" if source == "query" else object()
+            asyncio.run(rail.before_invoke(SimpleNamespace(session=chat, inputs=SimpleNamespace(query=query))))
+        ctx = SimpleNamespace(session=chat, inputs=SimpleNamespace(source=source))
+        asyncio.run(rail.on_user_message(ctx))
+
+    def submit(**fields):
+        return call(tool, session=chat, action="show", **fields)
+
+    admit("query")
+    first = submit(title="Audit", html="<p>one</p>")
+    assert first["success"] and first["version"] == 1
+    exhibit_id = first["exhibit_id"]
+    admit("resume")
+    file = tmp_path / "authored.html"
+    file.write_text("<p>two</p>", encoding="utf-8")
+    retry = submit(title="Audit", html_file=str(file))
+    assert (retry["exhibit_id"], retry["version"]) == (exhibit_id, 1)
+    assert submit(exhibit_id=exhibit_id, edits=[{"old": "two", "new": "three"}])["version"] == 1
+    final = submit(exhibit_id=exhibit_id, edits=[{"old": "three", "new": "final"}])
+    assert "exhibit" not in final and exhibits.list_exhibits() == []
+
+    def publish(result):
+        return call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=result["draft_id"])
+
+    assert not publish(first)["success"]
+    assert publish(final)["exhibit"]["version"] == publish(final)["version"] == 1
+    assert submit(title="Audit", html="<p>too late</p>")["error_code"] == "already_published"
+    assert len(exhibits.list_exhibits()) == 1
+    v1 = exhibits.exhibit_html(exhibit_id, 1)[0]
+    assert "<p>final</p>" in v1
+    admit("query")  # A new user message in the same chat, even when it has identical wording.
+    assert submit(exhibit_id=exhibit_id, html=v1)["error_code"] == "no_change"
+    assert submit(exhibit_id=exhibit_id, edits=[{"old": "missing", "new": "four"}])["success"] is False
+    assert call(tool, session=chat, action="open", exhibit_id=exhibit_id)["version"] == 1
+    assert submit(exhibit_id=exhibit_id, edits=[{"old": "final", "new": "four"}])["version"] == 2
+    second = submit(exhibit_id=exhibit_id, edits=[{"old": "four", "new": "five"}])
+    assert not submit(exhibit_id=exhibit_id, edits=[{"old": "missing", "new": "error"}])["success"]
+    assert publish(second)["error_code"] == "draft_not_ready"
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+    assert call(tool, session=chat, action="read", exhibit_id=exhibit_id, include_html=True)["status"] == "draft"
+    second = submit(exhibit_id=exhibit_id, html="<p>five</p>")
+    assert publish(second)["version"] == 2
+    admit("steering")
+    assert publish(submit(exhibit_id=exhibit_id, edits=[{"old": "five", "new": "six"}]))["version"] == 3
+    assert exhibits.exhibit_html(exhibit_id, 1)[0] == v1
+    assert "<p>five</p>" in exhibits.exhibit_html(exhibit_id, 2)[0]
+    assert "<p>six</p>" in exhibits.exhibit_html(exhibit_id, 3)[0]
+    assert [v["version"] for v in exhibits.load_meta(exhibit_id)["versions"]] == [1, 2, 3]
+
+
+def test_show_requires_exhibit_storage_for_interactive_notes(tool):
+    result = call(tool, action="show", title="Shift", html='<button onclick="localStorage.setItem(1,2)">Save</button>')
+    assert result["error_code"] == "unsupported_storage" and "await window.exhibit.set" in result["error"]
+    assert exhibits.list_exhibits() == []
+    assert call(tool, action="show", title="Shift", html="""<p>Example: localStorage.setItem(key, value)</p>
+        <script type="application/json">{"lesson":"localStorage.getItem(1)"}</script>
+        <script>const help = "localStorage.setItem()";</script>""")["success"]
+
+
+@pytest.mark.parametrize("reference", ["{code}", "#{code}", "@exhibit(Short code #{code})"])
+def test_publish_new_draft_by_reference_returns_one_version(tool, reference):
+    chat = session("short-code-chat")
+    chat.get_state = lambda key: "creation-prompt"
+    created = show(tool, session=chat, title="Short code")
+    exhibit_id = created["exhibit_id"]
+    ref = reference.format(code=exhibits.code(exhibit_id))
+    for _ in range(2):
+        result = call(tool, session=chat, action="publish", exhibit_id=ref, draft_id=created["draft_id"])
+        assert result["success"] and (result["exhibit_id"], result["version"]) == (exhibit_id, 1)
+    current = call(tool, session=chat, action="read", exhibit_id=ref, include_html=True)
+    assert current["success"] and current["version"] == 1 and current.get("status") != "draft"
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+
+
+@pytest.mark.parametrize("html", [
+    """<script>window['localStorage'].setItem('note', 'saved')</script>""",
+    """<button onclick="self?.['sessionStorage'].getItem('note')">Read</button>""",
+    """<script type="module">const storage = globalThis[ /* name */ "localStorage" ]</script>""",
+])
+def test_show_rejects_browser_storage_property_access(tool, html):
+    result = call(tool, action="show", title="Note", html=html)
+    assert result["error_code"] == "unsupported_storage"
+    assert exhibits.list_exhibits() == []
+
+
+def test_show_allows_storage_names_in_documentation_and_exhibit_keys(tool):
+    page = """<script>
+        // window["localStorage"].getItem("note")
+        const example = "window['sessionStorage'].getItem('note')";
+        window.exhibit.get("localStorage");
+        </script><p>Notes</p>"""
+    assert call(tool, action="show", title="Lesson", html=page)["success"]

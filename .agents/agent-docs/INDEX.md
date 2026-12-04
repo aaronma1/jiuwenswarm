@@ -53,6 +53,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket](#module-jiuwenswarm-channels-web-frontend-src-components-ConnectorMarket) |
 | [jiuwenswarm/channels/web/frontend/src/components/SkillPanel](#module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ui/EntityHeader](#module-jiuwenswarm-channels-web-frontend-src-components-ui-EntityHeader) |
+| [jiuwenswarm/channels/web/frontend/src/features/exhibits](#module-jiuwenswarm-channels-web-frontend-src-features-exhibits) |
 | [jiuwenswarm/channels/web/frontend/src/features/groupChat](#module-jiuwenswarm-channels-web-frontend-src-features-groupChat) |
 | [jiuwenswarm/channels/web/frontend/src/features/reaSetup](#module-jiuwenswarm-channels-web-frontend-src-features-reaSetup) |
 | [jiuwenswarm/channels/web/frontend/src/features/rsi](#module-jiuwenswarm-channels-web-frontend-src-features-rsi) |
@@ -63,6 +64,7 @@ generated: true
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/common/e2a](#module-jiuwenswarm-common-e2a) |
+| [jiuwenswarm/common/exhibit](#module-jiuwenswarm-common-exhibit) |
 | [jiuwenswarm/common/schema](#module-jiuwenswarm-common-schema) |
 | [jiuwenswarm/debug_launcher.py](#module-jiuwenswarm-debug_launcher-py) |
 | [jiuwenswarm/enterprise](#module-jiuwenswarm-enterprise) |
@@ -274,6 +276,8 @@ generated: true
 | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) | D | NPC 主从会话与按需搜索工具 | kdgmpw | — |
 | [D-20261202-0506-exhibit-native](designs/proposals/D-20261202-0506-exhibit-native/design.md) | D | Built-in Exhibits design | aaron | — |
 | [F_20261104_1225_npc-team-member-sessions](features/F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
+| [F_20261205_0112_html-exhibit-sqlite](features/F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](designs/proposals/D-20261202-0506-exhibit-native/design.md) |
+| [S_01_html-exhibit-store](specs/jiuwenswarm/common/exhibit/S_01_html-exhibit-store.md) | S | HTML exhibit storage and prompt versioning | Arshia Zakeri Rad | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-memory"></a>
@@ -584,6 +588,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261120_1024_entity-header-tag-overflow](bugfix/jiuwenswarm/channels/web/frontend/B_20261120_1024_entity-header-tag-overflow.md) | B | 实体头部标签溢出处理 | 待确认 | 无独立 D：按用户确认的 jiuwenclaw 修复方案迁入同源缺陷修复，无独立设计文档。 |
 
+<a id="module-jiuwenswarm-channels-web-frontend-src-features-exhibits"></a>
+
+## jiuwenswarm/channels/web/frontend/src/features/exhibits
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261205_0112_html-exhibit-sqlite](features/F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](designs/proposals/D-20261202-0506-exhibit-native/design.md) |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-groupChat"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/features/groupChat
@@ -716,6 +728,15 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261116_2021_local-req-method](features/F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
+
+<a id="module-jiuwenswarm-common-exhibit"></a>
+
+## jiuwenswarm/common/exhibit
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261205_0112_html-exhibit-sqlite](features/F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](designs/proposals/D-20261202-0506-exhibit-native/design.md) |
+| [S_01_html-exhibit-store](specs/jiuwenswarm/common/exhibit/S_01_html-exhibit-store.md) | S | HTML exhibit storage and prompt versioning | Arshia Zakeri Rad | — |
 
 <a id="module-jiuwenswarm-common-schema"></a>
 

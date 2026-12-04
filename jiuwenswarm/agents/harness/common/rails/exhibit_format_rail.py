@@ -37,8 +37,10 @@ the permission rail for the resumed call, so no ordering trick is needed.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -48,6 +50,8 @@ from openjiuwen.harness.rails.interrupt.ask_user_rail import AskUserPayload, Ask
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_disposition import CANCELLED, SKIPPED, normalize_disposition_text
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import current_root_decision_context
+from jiuwenswarm.agents.harness.common.exhibit_prompt import exhibit_scope
 from jiuwenswarm.common.exhibit import exhibits
 from jiuwenswarm.common.i18n import t
 
@@ -158,7 +162,7 @@ def _parse_args(raw: Any) -> dict[str, Any]:
 # The exhibit tool's own fields. The host adds others to some calls (call_goal), which made the same call
 # look different from one try to the next, so the loop guard never matched.
 _TOOL_FIELDS = {"action", "title", "summary", "html", "html_file", "edits", "exhibit_id", "exhibit_ids", "version",
-                "include_html", "open", "confirm", "chat_alternative", "name"}
+                "draft_id", "include_html", "open", "confirm", "chat_alternative", "name"}
 
 
 def _call_shape(args: dict[str, Any]) -> str:
@@ -602,11 +606,20 @@ class ExhibitFormatRail(BaseInterruptRail):
         return supports_host_approval(ctx, self)
 
     # Hooks -----------------------------------------------------------------
+    async def on_user_message(self, ctx: Any) -> None:
+        """Keep one storage identity through model iterations, preset dialogs and interrupt resumes."""
+        if getattr(ctx.inputs, "source", None) == "steering":
+            # A steer is a new user input inside the same outer invocation.
+            ctx.session.update_state({exhibits.PROMPT_ID_STATE_KEY: uuid.uuid4().hex})
+
     async def before_invoke(self, ctx: Any) -> None:
         """Start of a turn: note whether the user's new message mentions an exhibit."""
         query = getattr(getattr(ctx, "inputs", None), "query", None)
         if not isinstance(query, str):
             return  # resuming after the dialog: keep this turn's state
+        root = current_root_decision_context()
+        if self._stateful(ctx):
+            ctx.session.update_state({exhibits.PROMPT_ID_STATE_KEY: root.request_id if root else uuid.uuid4().hex})
         gate = self._gate(ctx)
         self._failures.pop(self._chat(ctx), None)
         mentioned = _mentions_exhibit(query)
@@ -773,6 +786,12 @@ class ExhibitFormatRail(BaseInterruptRail):
         if action == "show":
             if not (args.get("html") or args.get("html_file")):
                 return self.approve()  # no page at all: the tool's missing_html says what's wrong, not "pick a preset"
+            _, prompt = exhibit_scope(getattr(ctx, "session", None))
+            title = args.get("title")
+            if prompt and isinstance(title, str):
+                key = " ".join(title.split()).casefold()
+                if await asyncio.to_thread(exhibits.store.created_in_prompt, prompt, key):
+                    return approve()
             if not self._can_ask(ctx):
                 return self.reject(tool_result=_NO_ASK_NEW)
             if self._stateful(ctx) and not gate.get("preset"):

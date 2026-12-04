@@ -34,11 +34,13 @@ generated: true
 | [jiuwenswarm/channels/tui/frontend](#module-jiuwenswarm-channels-tui-frontend) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
+| [jiuwenswarm/channels/web/frontend/src/features/exhibits](#module-jiuwenswarm-channels-web-frontend-src-features-exhibits) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/channels/web/frontend/src/features/trajectory](#module-jiuwenswarm-channels-web-frontend-src-features-trajectory) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/common/e2a](#module-jiuwenswarm-common-e2a) |
+| [jiuwenswarm/common/exhibit](#module-jiuwenswarm-common-exhibit) |
 | [jiuwenswarm/common/schema](#module-jiuwenswarm-common-schema) |
 | [jiuwenswarm/enterprise](#module-jiuwenswarm-enterprise) |
 | [jiuwenswarm/enterprise/team](#module-jiuwenswarm-enterprise-team) |
@@ -132,6 +134,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
+| [F_20261205_0112_html-exhibit-sqlite](F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness-common-memory"></a>
 
@@ -260,6 +263,14 @@ generated: true
 | [F_20261129_2306_host-plugin-panel-auto-open](F_20261129_2306_host-plugin-panel-auto-open.md) | F | 宿主主动打开右侧栏插件页签与实时阶段信号自动唤起 | kusanagima | 无独立 D：对话内经全链路源码走读后确认的小范围协议信封与前端宿主导航演进，沿用既有 F_03 / F_06 / F_08 架构扩展，无独立 D 文档。 |
 | [F_20261201_1200_todo-write-consumer-migration](F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 
+<a id="module-jiuwenswarm-channels-web-frontend-src-features-exhibits"></a>
+
+## jiuwenswarm/channels/web/frontend/src/features/exhibits
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261205_0112_html-exhibit-sqlite](F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/features/settings
@@ -310,6 +321,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261116_2021_local-req-method](F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
+
+<a id="module-jiuwenswarm-common-exhibit"></a>
+
+## jiuwenswarm/common/exhibit
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261205_0112_html-exhibit-sqlite](F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-common-schema"></a>
 

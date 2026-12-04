@@ -1,404 +1,379 @@
-"""Exhibit storage, local backend: files under the tenant's workspace root. Picked in store.py.
-
-Only plain reads and writes live here. The rules (ids, titles, version numbers, page checks) stay in exhibits.py.
-store_remote.py has the same functions for the database API. The layout is the Exhibit plugin's (store_local.py there),
-under `<workspace root>/exhibits` (per tenant in the enterprise edition):
-
-    <id>/meta.json                  the exhibit's record: id, title, summary, view (the last one shown),
-                                    selected_version, created, updated, session_id
-    <id>/data.json                  what the page saved (window.exhibit, Edit data), shared by all versions
-    <id>/picture-v<n>-<light|dark>-<build>.png   the gallery picture, one per colour scheme, of version n (the
-                                    selected one when it was made); build is a hash of the page kit
-    <id>/versions/<n>/page.html     each version's page
-    <id>/versions/<n>/meta.json     the version's record: version, created, preset (its kind), session_id
-    <id>/versions/<n>/outline.json  the version's slides and pages, with the kit build that laid it out
-    gallery.json                    pinned exhibits, earliest pinned first
-    .locks/                         the store lock (base.LOCK)
-
-A version folder is created once and never replaced. Every write goes through a temporary file and `os.replace`;
-reads take no lock and only ever see complete files. A delete renames the folder to .deleted-<id> under the lock
-and then removes it, so a reader finds the exhibit gone rather than half deleted.
-
-Exhibits saved by the first built-in release (v<n>.html, outline-v<n>.json, the versions list in meta.json, ui.json
-per exhibit) are converted to this layout the first time a process opens the root (_convert_old_layout), each one
-copied to .backup-old-layout/<id>/ first.
-"""
+"""Tenant-local SQLite storage for authored HTML exhibits."""
 
 from __future__ import annotations
 
 import json
-import logging
-import os
-import re
-import shutil
-import threading
+import sqlite3
+import time
 import uuid
-from pathlib import Path
-from typing import Any
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+from typing import TYPE_CHECKING, Any, Iterator
 
 from jiuwenswarm.common.exhibit import locate
 from jiuwenswarm.common.exhibit.store.base import EXHIBIT_ID_RE, LOCK, MAX_DATA_BYTES, ExhibitError
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from jiuwenswarm.common.exhibit.exhibits import PreparedVersion
 
-DELETED_PREFIX = ".deleted-"
-GALLERY_FILE = "gallery.json"
-
-# ---------------------------------------------------------------- files
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    _atomic_write_bytes(path, text.encode("utf-8"))
+_SCHEMA = (
+    """CREATE TABLE exhibits (
+        id TEXT PRIMARY KEY, meta TEXT NOT NULL, changed REAL NOT NULL,
+        data TEXT NOT NULL DEFAULT '{}', data_changed REAL)""",
+    """CREATE TABLE versions (
+        id TEXT NOT NULL REFERENCES exhibits(id) ON DELETE CASCADE, number INTEGER NOT NULL,
+        record TEXT NOT NULL, page TEXT NOT NULL, changed REAL NOT NULL, outline TEXT,
+        prompt TEXT, creation_title TEXT, PRIMARY KEY(id, number),
+        UNIQUE(id, prompt), UNIQUE(prompt, creation_title))""",
+    """CREATE TABLE pictures (
+        id TEXT NOT NULL REFERENCES exhibits(id) ON DELETE CASCADE, dark INTEGER NOT NULL,
+        version INTEGER NOT NULL, build TEXT NOT NULL, png BLOB NOT NULL, made REAL NOT NULL,
+        PRIMARY KEY(id, dark))""",
+    "CREATE TABLE gallery (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), state TEXT NOT NULL)",
+)
 
 
-def _exhibits_root() -> Path:
+_DRAFTS = """CREATE TABLE IF NOT EXISTS drafts (
+    prompt TEXT NOT NULL, id TEXT NOT NULL, creation_title TEXT, revision TEXT NOT NULL,
+    prepared TEXT NOT NULL, outline TEXT, ready INTEGER NOT NULL, changed REAL NOT NULL,
+    PRIMARY KEY(prompt,id), UNIQUE(prompt,creation_title))"""
+
+
+def _metadata(meta: dict[str, Any]) -> str:
+    return json.dumps({k: v for k, v in meta.items() if k != "versions"})
+
+
+@contextmanager
+def _database(*, write: bool = False, drafts: bool = False) -> Iterator[sqlite3.Connection]:
     root = locate.exhibits_root()
-    _convert_once(root)
-    return root
+    root.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(root / "exhibits.sqlite3", timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        schema = db.execute("PRAGMA user_version").fetchone()[0]
+        if schema == 0:
+            with LOCK, db:
+                db.execute("BEGIN IMMEDIATE")
+                schema = db.execute("PRAGMA user_version").fetchone()[0]
+                if schema == 0:
+                    for statement in _SCHEMA:
+                        db.execute(statement)
+                    db.execute("INSERT INTO gallery VALUES (1,'{}')")
+                    db.execute("PRAGMA user_version = 1")
+                    schema = 1
+        if schema != 1:
+            raise RuntimeError(f"Unsupported exhibit database schema {schema}")
+        with db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if drafts:
+                db.execute(_DRAFTS)
+            yield db
 
 
-def _exhibit_dir(exhibit_id: Any) -> Path:
-    if not isinstance(exhibit_id, str) or not EXHIBIT_ID_RE.match(exhibit_id):
+def _check_id(exhibit_id: Any) -> None:
+    if not isinstance(exhibit_id, str) or not EXHIBIT_ID_RE.fullmatch(exhibit_id):
         raise ExhibitError("invalid_exhibit_id", "exhibit_id must be an id returned by the exhibit tool.")
-    return _exhibits_root() / exhibit_id
 
 
-def _version_dir(exhibit_id: str, version: int) -> Path:
-    return _exhibit_dir(exhibit_id) / "versions" / str(version)
+def _missing(exhibit_id: str) -> ExhibitError:
+    return ExhibitError("exhibit_not_found", f"No exhibit with id {exhibit_id}. To make a new exhibit, leave "
+                       "exhibit_id out; the tool creates the id. To find an existing one, use action list.")
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-# ---------------------------------------------------------------- exhibit records (meta.json)
-
-
-def _is_exhibit(folder: Path) -> bool:
-    return not folder.name.startswith(".") and (folder / "meta.json").is_file() and (folder / "versions").is_dir()
+def _load(db: sqlite3.Connection, exhibit_id: str) -> dict[str, Any]:
+    _check_id(exhibit_id)
+    row = db.execute("SELECT meta FROM exhibits WHERE id=?", (exhibit_id,)).fetchone()
+    if not row:
+        raise _missing(exhibit_id)
+    records = db.execute("SELECT record FROM versions WHERE id=? ORDER BY number", (exhibit_id,))
+    return {**json.loads(row[0]), "versions": [json.loads(item[0]) for item in records]}
 
 
 def exists(exhibit_id: Any) -> bool:
-    """Whether there is an exhibit with this id."""
-    return (isinstance(exhibit_id, str) and EXHIBIT_ID_RE.match(exhibit_id) is not None
-            and _is_exhibit(_exhibits_root() / exhibit_id))
-
-
-def _versions(folder: Path) -> list[dict[str, Any]]:
-    """The records of an exhibit's versions, oldest first."""
-    found = []
-    try:
-        names = [p.name for p in (folder / "versions").iterdir() if p.name.isdigit()]
-    except OSError:
-        return []
-    for number in sorted(int(n) for n in names):
-        record = _read_json(folder / "versions" / str(number) / "meta.json")
-        if isinstance(record, dict):
-            found.append({**record, "version": number})
-    return found
-
-
-def _with_versions(folder: Path, meta: Any) -> dict[str, Any] | None:
-    if not isinstance(meta, dict):
-        return None
-    return {**meta, "versions": _versions(folder)}
+    if not isinstance(exhibit_id, str) or not EXHIBIT_ID_RE.fullmatch(exhibit_id):
+        return False
+    with _database() as db:
+        return db.execute("SELECT 1 FROM exhibits WHERE id=?", (exhibit_id,)).fetchone() is not None
 
 
 def load_meta(exhibit_id: Any) -> dict[str, Any]:
-    """The exhibit's record, with "versions": its versions' records, oldest first."""
-    folder = _exhibit_dir(exhibit_id)
-    meta = _with_versions(folder, _read_json(folder / "meta.json")) if _is_exhibit(folder) else None
-    if meta is None:
-        raise ExhibitError("exhibit_not_found", f"No exhibit with id {exhibit_id}. To make a new exhibit, leave "
-                           "exhibit_id out; the tool creates the id. To find an existing one, use action list.")
-    return meta
+    with _database() as db:
+        return _load(db, exhibit_id)
 
 
 def save_meta(meta: dict[str, Any]) -> None:
-    """Save the exhibit's own record. Its "versions" aren't kept here: each version keeps its own record."""
-    _atomic_write(_exhibit_dir(meta["id"]) / "meta.json",
-                  json.dumps({k: v for k, v in meta.items() if k != "versions"}, indent=1))
+    _check_id(meta["id"])
+    with _database(write=True) as db:
+        if not db.execute("UPDATE exhibits SET meta=?,changed=? WHERE id=?",
+                          (_metadata(meta), time.time(), meta["id"])).rowcount:
+            raise _missing(meta["id"])
+
+
+def _insert_version(db: sqlite3.Connection, exhibit_id: str, version: int, page: str, record: dict[str, Any]) -> None:
+    db.execute("INSERT INTO versions(id,number,page,record,changed) VALUES (?,?,?,?,?)",
+               (exhibit_id, version, page, json.dumps({**record, "version": version}), time.time()))
+
+
+def _create(db: sqlite3.Connection, meta: dict[str, Any], page: str) -> None:
+    _check_id(meta["id"])
+    db.execute("INSERT INTO exhibits(id,meta,changed) VALUES (?,?,?)", (meta["id"], _metadata(meta), time.time()))
+    _insert_version(db, meta["id"], 1, page, meta["versions"][0])
 
 
 def save_new_exhibit(meta: dict[str, Any], page: str) -> None:
-    """Store a new exhibit: its first version (page and record), then its own record, so a record never lacks its
-    page. Refused (FileExistsError) if the exhibit exists."""
-    folder = _exhibit_dir(meta["id"])
-    if (folder / "meta.json").exists():
-        raise FileExistsError(str(folder))
-    save_new_exhibit_html(meta["id"], 1, page, meta["versions"][0])
-    save_meta(meta)
+    with _database(write=True) as db:
+        try:
+            _create(db, meta, page)
+        except sqlite3.IntegrityError as exc:
+            raise FileExistsError(meta["id"]) from exc
 
 
 def list_metas() -> list[dict[str, Any]]:
-    """Every exhibit's record (with its versions), newest created first. Unreadable records are skipped."""
-    root = _exhibits_root()
-    exhibits = []
-    if root.is_dir():
-        for folder in root.iterdir():
-            if _is_exhibit(folder):
-                meta = _with_versions(folder, _read_json(folder / "meta.json"))
-                if meta is not None:
-                    exhibits.append(meta)
-    exhibits.sort(key=lambda m: m.get("created", ""), reverse=True)  # newest first
-    return exhibits
+    with _database() as db:
+        metas = {row["id"]: {**json.loads(row["meta"]), "versions": []}
+                 for row in db.execute("SELECT id,meta FROM exhibits ORDER BY json_extract(meta,'$.created') DESC, rowid DESC")}
+        for row in db.execute("SELECT id,record FROM versions ORDER BY id,number"):
+            metas[row["id"]]["versions"].append(json.loads(row["record"]))
+        return list(metas.values())
 
 
 def ids_with_code(code: str) -> list[str]:
-    """Ids of the exhibits whose id ends in this short code, most recently changed first.
-
-    New codes are unique; more than one match only happens with exhibits made before the plugin's 0.2.2.
-    """
-    root = _exhibits_root()
-    found = [f for f in root.glob(f"*-{code.lower()}") if _is_exhibit(f)] if root.is_dir() else []
-    found.sort(key=lambda f: (f / "meta.json").stat().st_mtime, reverse=True)
-    return [f.name for f in found]
+    with _database() as db:
+        return [row[0] for row in db.execute("SELECT id FROM exhibits WHERE substr(id,-?)=? ORDER BY changed DESC",
+                                             (len(code) + 1, "-" + code.lower()))]
 
 
 def code_in_use(code: str) -> bool:
-    """Whether any exhibit folder (even one without a record, or one being deleted) ends in this short code."""
-    root = _exhibits_root()
-    return root.is_dir() and any(root.glob(f"*-{code}"))
+    return bool(ids_with_code(code))
 
 
 def delete_exhibit(exhibit_id: str) -> None:
-    """Remove the exhibit and everything kept for it."""
-    with LOCK:
-        folder = _exhibit_dir(exhibit_id)
-        trash = folder.with_name(DELETED_PREFIX + exhibit_id)
-        shutil.rmtree(trash, ignore_errors=True)  # left by an earlier delete that was cut short
-        try:
-            folder.rename(trash)
-        except FileNotFoundError:
-            raise ExhibitError("exhibit_not_found", f"No exhibit with id {exhibit_id}.") from None
-    shutil.rmtree(trash, ignore_errors=True)
-
-
-# ---------------------------------------------------------------- versions (versions/<n>/)
+    _check_id(exhibit_id)
+    with _database(write=True, drafts=True) as db:
+        if not db.execute("DELETE FROM exhibits WHERE id=?", (exhibit_id,)).rowcount:
+            raise _missing(exhibit_id)
+        db.execute("DELETE FROM drafts WHERE id=?", (exhibit_id,))
+        state = json.loads(db.execute("SELECT state FROM gallery").fetchone()[0])
+        if exhibit_id in (state.get("pinned") or []):
+            state["pinned"] = [i for i in state["pinned"] if i != exhibit_id]
+            db.execute("UPDATE gallery SET state=?", (json.dumps(state),))
 
 
 def load_exhibit_html(exhibit_id: str, version: int) -> str:
-    return (_version_dir(exhibit_id, version) / "page.html").read_text(encoding="utf-8")
+    with _database() as db:
+        row = db.execute("SELECT page FROM versions WHERE id=? AND number=?", (exhibit_id, version)).fetchone()
+        if not row:
+            raise FileNotFoundError(f"{exhibit_id} v{version}")
+        return row[0]
 
 
 def save_new_exhibit_html(exhibit_id: str, version: int, page: str, record: dict[str, Any]) -> None:
-    """Create a version: its folder, page and record. Refused (FileExistsError) if the version exists: a version is
-    never replaced."""
-    folder = _version_dir(exhibit_id, version)
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    folder.mkdir()
-    _atomic_write(folder / "page.html", page)
-    _atomic_write(folder / "meta.json", json.dumps({**record, "version": version}, indent=1))
+    with _database(write=True) as db:
+        try:
+            _insert_version(db, exhibit_id, version, page, record)
+        except sqlite3.IntegrityError as exc:
+            if not db.execute("SELECT 1 FROM exhibits WHERE id=?", (exhibit_id,)).fetchone():
+                raise _missing(exhibit_id) from exc
+            raise FileExistsError(f"{exhibit_id} v{version}") from exc
 
 
 def version_head(exhibit_id: str, version: int, size: int) -> tuple[float, str]:
-    """When a version's page was written and its first size bytes, for reading tags near the top without loading
-    the whole page. Raises OSError if there's no such page."""
-    path = _version_dir(exhibit_id, version) / "page.html"
-    stamp = path.stat().st_mtime
-    with open(path, "rb") as handle:
-        return stamp, handle.read(size).decode("utf-8", "ignore")
+    with _database() as db:
+        row = db.execute("SELECT changed,substr(CAST(page AS BLOB),1,?) FROM versions WHERE id=? AND number=?",
+                         (size, exhibit_id, version)).fetchone()
+        if not row:
+            raise FileNotFoundError(f"{exhibit_id} v{version}")
+        return row[0], row[1].decode("utf-8", "ignore")
 
 
-# ---------------------------------------------------------------- saved data (data.json)
+def created_in_prompt(prompt: str, title: str) -> str | None:
+    with _database(drafts=True) as db:
+        row = db.execute("""SELECT id FROM drafts WHERE prompt=? AND creation_title=?
+                            UNION ALL SELECT id FROM versions WHERE prompt=? AND creation_title=? LIMIT 1""",
+                         (prompt, title, prompt, title)).fetchone()
+        return row[0] if row else None
+
+
+def save_checked_version(prepared: PreparedVersion, outline: dict[str, Any] | None) -> tuple[dict[str, Any], int]:
+    """Commit the checked HTML, its metadata and layout as one operation."""
+    with _database(write=True) as db:
+        return _commit(db, prepared, outline)
+
+
+def _commit(db: sqlite3.Connection, prepared: PreparedVersion, outline: dict | None) -> tuple[dict, int]:
+    exhibit_id = prepared.meta["id"]
+    if prepared.new:
+        if prepared.prompt and db.execute("SELECT 1 FROM versions WHERE prompt=? AND creation_title=?",
+                                          (prepared.prompt, prepared.creation_title)).fetchone():
+            raise ExhibitError("version_conflict", "This creation finished during the page check. Retry show.")
+        _create(db, prepared.meta, prepared.page)
+        version = 1
+    else:
+        fresh = _load(db, exhibit_id)
+        latest = len(fresh["versions"])
+        owned = db.execute("SELECT number FROM versions WHERE id=? AND prompt=?",
+                           (exhibit_id, prepared.prompt)).fetchone()
+        if prepared.prompt and latest:
+            base = db.execute("SELECT page FROM versions WHERE id=? AND number=?", (exhibit_id, latest)).fetchone()
+            if owned or latest != prepared.version - 1 or base[0] != prepared.base_page:
+                raise ExhibitError("version_conflict", "The page changed during this edit. Read the latest version.")
+            if base[0] == prepared.page and fresh["title"] == prepared.meta["title"]:
+                raise ExhibitError("no_change", "The final page matches the published version. Nothing was saved.")
+        version = latest + 1
+        _insert_version(db, exhibit_id, version, prepared.page, prepared.meta["versions"][-1])
+        fresh.update(prepared.changes)
+        fresh["selected_version"] = version
+        db.execute("UPDATE exhibits SET meta=?,changed=? WHERE id=?", (_metadata(fresh), time.time(), exhibit_id))
+    db.execute("""UPDATE versions SET outline=?,prompt=?,creation_title=coalesce(creation_title,?)
+                  WHERE id=? AND number=?""", (
+        json.dumps(outline) if outline is not None else None, prepared.prompt, prepared.creation_title,
+        exhibit_id, version,
+    ))
+    return _load(db, exhibit_id), version
+
+
+def find_draft(prompt: str, exhibit_id: str | None, title: str | None, *, checkout: bool = False) -> dict | None:
+    """Get this prompt's candidate. Checking it out invalidates previous publication tokens."""
+    with _database(write=checkout, drafts=True) as db:
+        if exhibit_id:
+            row = db.execute("SELECT * FROM drafts WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
+                             (prompt, exhibit_id, "-" + exhibit_id)).fetchone()
+        elif title:
+            row = db.execute("SELECT * FROM drafts WHERE prompt=? AND creation_title=?", (prompt, title)).fetchone()
+        else:
+            row = db.execute("SELECT * FROM drafts WHERE prompt=? ORDER BY changed DESC LIMIT 1", (prompt,)).fetchone()
+        if not row:
+            return None
+        revision = row["revision"]
+        if checkout:
+            revision = uuid.uuid4().hex
+            db.execute("UPDATE drafts SET revision=?,ready=0 WHERE prompt=? AND id=?", (revision, prompt, row["id"]))
+        return {"prepared": json.loads(row["prepared"]), "revision": revision,
+                "outline": json.loads(row["outline"]) if row["outline"] else None}
+
+
+def stage_version(prepared: PreparedVersion, outline: dict | None, previous: str | None) -> str:
+    """Store a checked candidate privately until its owner publishes it."""
+    key = prepared.meta["id"]
+    token = uuid.uuid4().hex
+    payload = json.dumps(asdict(prepared))
+    layout = json.dumps(outline) if outline is not None else None
+    with _database(write=True, drafts=True) as db:
+        if not prepared.new and not db.execute("SELECT 1 FROM exhibits WHERE id=?", (key,)).fetchone():
+            raise _missing(key)
+        if db.execute("SELECT 1 FROM versions WHERE id=? AND prompt=?", (key, prepared.prompt)).fetchone():
+            raise ExhibitError("already_published", "This exhibit already has its final version for this prompt.")
+        if previous:
+            if db.execute("""UPDATE drafts SET prepared=?,outline=?,revision=?,changed=?,ready=1
+                             WHERE prompt=? AND id=? AND revision=?""",
+                          (payload, layout, token, time.time(), prepared.prompt, key, previous)).rowcount:
+                return token
+        else:
+            # Interrupted requests can leave private drafts. Reclaim abandoned candidates after 30 days.
+            db.execute("DELETE FROM drafts WHERE changed < ?", (time.time() - 30 * 86400,))
+            try:
+                db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,1,?)",
+                           (prepared.prompt, key, prepared.creation_title, token, payload, layout, time.time()))
+                return token
+            except sqlite3.IntegrityError:
+                pass
+        raise ExhibitError("version_conflict", "A concurrent show changed this draft. Read it and retry.")
+
+
+def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, int]:
+    """Promote the requested checked draft in one transaction. Replays return the same version."""
+    from jiuwenswarm.common.exhibit.exhibits import PreparedVersion
+
+    with _database(write=True, drafts=True) as db:
+        lookup = (prompt, exhibit_id, "-" + exhibit_id)
+        saved = db.execute("SELECT id,number FROM versions WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
+                           lookup).fetchone()
+        if saved:
+            # A short-code publication from an earlier development build could leave its draft behind.
+            db.execute("DELETE FROM drafts WHERE prompt=? AND id=?", (prompt, saved["id"]))
+            return _load(db, saved["id"]), saved["number"]
+        row = db.execute("SELECT * FROM drafts WHERE prompt=? AND (id=? OR substr(id,-7)=?)",
+                         lookup).fetchone()
+        if not row or not row["ready"] or row["revision"] != revision:
+            raise ExhibitError("draft_not_ready", "Publish the draft_id from the latest successful show for this exhibit.")
+        prepared = PreparedVersion(**json.loads(row["prepared"]))
+        failure = None
+        try:
+            result = _commit(db, prepared, json.loads(row["outline"]) if row["outline"] else None)
+        except ExhibitError as exc:
+            if exc.error_code not in ("version_conflict", "no_change", "exhibit_not_found"):
+                raise
+            failure = exc
+        db.execute("DELETE FROM drafts WHERE prompt=? AND id=?", (prompt, row["id"]))
+    if failure:
+        raise failure
+    return result
 
 
 def load_exhibit_data(exhibit_id: str) -> dict[str, Any]:
-    try:
-        data = json.loads((_exhibit_dir(exhibit_id) / "data.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    with _database() as db:
+        row = db.execute("SELECT data FROM exhibits WHERE id=?", (exhibit_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
 
 
 def save_new_data(exhibit_id: str, op: Any, key: Any = None, value: Any = None) -> dict[str, Any]:
-    """Change the saved data: set a key's value, delete a key, or clear it all (op set, delete or clear). Returns the
-    data as saved. Nothing is saved if the data would be over MAX_DATA_BYTES."""
-    with LOCK:
-        data = load_exhibit_data(exhibit_id)
+    with _database(write=True) as db:
+        row = db.execute("SELECT data FROM exhibits WHERE id=?", (exhibit_id,)).fetchone()
+        if not row:
+            raise _missing(exhibit_id)
+        data = json.loads(row[0])
         if op == "set":
             data[key] = value
         elif op == "delete":
             data.pop(key, None)
         elif op == "clear":
-            data = {}
+            data.clear()
         else:
             raise ExhibitError("invalid_input", "op must be set, delete or clear.")
-        text = json.dumps(data, ensure_ascii=False)
-        if len(text.encode("utf-8")) > MAX_DATA_BYTES:
+        payload = json.dumps(data, ensure_ascii=False)
+        if len(payload.encode("utf-8")) > MAX_DATA_BYTES:
             raise ExhibitError("too_large", "Saved data for this exhibit would be over 1 MB.")
-        _atomic_write(_exhibit_dir(exhibit_id) / "data.json", text)
+        db.execute("UPDATE exhibits SET data=?,data_changed=? WHERE id=?", (payload, time.time(), exhibit_id))
         return data
 
 
 def data_changed(exhibit_id: str) -> float | None:
-    """When the saved data last changed (a timestamp), or None if nothing was ever saved."""
-    try:
-        return (_exhibit_dir(exhibit_id) / "data.json").stat().st_mtime
-    except OSError:
-        return None
-
-
-# ---------------------------------------------------------------- outlines (versions/<n>/outline.json)
+    with _database() as db:
+        row = db.execute("SELECT data_changed FROM exhibits WHERE id=?", (exhibit_id,)).fetchone()
+        return row[0] if row else None
 
 
 def load_exhibit_outline(exhibit_id: str, version: int) -> Any:
-    """The stored {"build", "outline"} of a version as saved, or None if there's none or it can't be read."""
-    return _read_json(_version_dir(exhibit_id, version) / "outline.json")
+    with _database() as db:
+        row = db.execute("SELECT outline FROM versions WHERE id=? AND number=?", (exhibit_id, version)).fetchone()
+        return json.loads(row[0]) if row and row[0] is not None else None
 
 
 def save_new_exhibit_outline(exhibit_id: str, version: int, record: dict[str, Any]) -> None:
-    _atomic_write(_version_dir(exhibit_id, version) / "outline.json", json.dumps(record))
-
-
-# ---------------------------------------------------------------- gallery pictures (picture-v<n>-*.png)
-
-
-def _pictures(exhibit_id: str, dark: bool) -> list[Path]:
-    return list(_exhibit_dir(exhibit_id).glob(f"picture-v*-{'dark' if dark else 'light'}-*.png"))
+    with _database(write=True) as db:
+        db.execute("UPDATE versions SET outline=? WHERE id=? AND number=?", (json.dumps(record), exhibit_id, version))
 
 
 def load_exhibit_thumbnail(exhibit_id: str, dark: bool) -> dict[str, Any] | None:
-    """The exhibit's picture in a colour scheme, whatever version and build it shows: {"png": bytes, "version": the
-    version pictured, "build": the build that made it, "made": when (a timestamp)}, or None."""
-    kept = []
-    for path in _pictures(exhibit_id, dark):
-        try:
-            kept.append((path.stat().st_mtime, path))
-        except OSError:
-            pass
-    if not kept:
-        return None
-    made, path = max(kept)
-    try:
-        png = path.read_bytes()
-        version, _, build = path.stem.split("-", 3)[1:]
-        return {"png": png, "version": int(version[1:]), "build": build, "made": made}
-    except (OSError, ValueError):
-        return None
+    with _database() as db:
+        row = db.execute("SELECT version,build,png,made FROM pictures WHERE id=? AND dark=?",
+                         (exhibit_id, dark)).fetchone()
+        return dict(row) if row else None
 
 
 def update_exhibit_thumbnail(exhibit_id: str, version: int, dark: bool, build: str, png: bytes) -> None:
-    """Keep a new picture of a version in a colour scheme, made by this build, in place of the exhibit's one
-    (removed after the new one is written: it may be on show until then)."""
-    path = _exhibit_dir(exhibit_id) / f"picture-v{version}-{'dark' if dark else 'light'}-{build}.png"
-    _atomic_write_bytes(path, png)
-    for old in _pictures(exhibit_id, dark):
-        if old != path:
-            try:
-                old.unlink()
-            except OSError:
-                pass
-
-
-# ---------------------------------------------------------------- gallery state (gallery.json)
+    with _database(write=True) as db:
+        if not db.execute("SELECT 1 FROM exhibits WHERE id=?", (exhibit_id,)).fetchone():
+            raise _missing(exhibit_id)
+        db.execute("INSERT OR REPLACE INTO pictures VALUES (?,?,?,?,?,?)",
+                   (exhibit_id, dark, version, build, png, time.time()))
 
 
 def load_gallery() -> dict[str, Any]:
-    """{"pinned": [...]} as stored (the caller checks the ids), {} if none."""
-    state = _read_json(_exhibits_root() / GALLERY_FILE)
-    return state if isinstance(state, dict) else {}
+    with _database() as db:
+        return json.loads(db.execute("SELECT state FROM gallery").fetchone()[0])
 
 
 def save_gallery(state: dict[str, Any]) -> None:
-    _atomic_write(_exhibits_root() / GALLERY_FILE, json.dumps(state))
-
-
-# ---------------------------------------------------------------- converting the first built-in layout
-
-_OLD_VERSION_FILE = re.compile(r"^v(\d+)\.html$")
-_OLD_OUTLINE_FILE = re.compile(r"^outline-v(\d+)\.json$")
-_converted: set[str] = set()
-_convert_lock = threading.Lock()
-
-
-def _convert_once(root: Path) -> None:
-    """Convert the exhibits under root from the first built-in layout, once per root per process."""
-    key = str(root)
-    if key in _converted:
-        return
-    with _convert_lock:
-        if key in _converted:
-            return
-        _converted.add(key)  # before converting: the conversion itself reads through this backend
-        try:
-            _convert_old_layout(root)
-        except Exception:  # pylint: disable=broad-exception-caught - an exhibit left unconverted is skipped, not fatal
-            logger.warning("[exhibit] converting old exhibits under %s failed", root, exc_info=True)
-
-
-def _old_layout(folder: Path) -> bool:
-    if folder.name.startswith(".") or not EXHIBIT_ID_RE.match(folder.name) or not (folder / "meta.json").is_file():
-        return False
-    return (not (folder / "versions").is_dir() or (folder / "ui.json").exists()
-            or any(_OLD_VERSION_FILE.match(p.name) for p in folder.iterdir()))
-
-
-def _convert_old_layout(root: Path) -> None:
-    """Move every exhibit in the first built-in layout to the current one; idempotent, so a cut-short run resumes.
-
-    v<n>.html -> versions/<n>/page.html, the meta.json versions list -> versions/<n>/meta.json, outline-v<n>.json ->
-    versions/<n>/outline.json, ui.json's view -> meta.json's view, ui.json's pin times -> gallery.json's pin order.
-    Old gallery pictures (under the data root's cache) aren't moved: they are made again on demand.
-    """
-    if not root.is_dir():
-        return
-    folders = [f for f in root.iterdir() if f.is_dir() and _old_layout(f)]
-    if not folders:
-        return
-    with LOCK:
-        pins: list[tuple[str, str]] = []
-        for folder in folders:
-            backup = root / ".backup-old-layout" / folder.name
-            if not backup.exists():
-                shutil.copytree(folder, backup)
-            meta = _read_json(folder / "meta.json")
-            if not isinstance(meta, dict):
-                continue
-            records = {v["version"]: v for v in meta.get("versions") or []
-                       if isinstance(v, dict) and isinstance(v.get("version"), int)}
-            for path in list(folder.iterdir()):
-                found = _OLD_VERSION_FILE.match(path.name)
-                if found:
-                    number = int(found.group(1))
-                    target = folder / "versions" / str(number)
-                    target.mkdir(parents=True, exist_ok=True)
-                    if not (target / "meta.json").exists():
-                        _atomic_write(target / "meta.json",
-                                      json.dumps({**records.get(number, {}), "version": number}, indent=1))
-                    os.replace(path, target / "page.html")
-            for path in list(folder.iterdir()):
-                found = _OLD_OUTLINE_FILE.match(path.name)
-                if found and (folder / "versions" / found.group(1)).is_dir():
-                    os.replace(path, folder / "versions" / found.group(1) / "outline.json")
-            ui = _read_json(folder / "ui.json")
-            if isinstance(ui, dict):
-                if ui.get("view") in ("page", "slides", "document"):
-                    meta["view"] = ui["view"]
-                if isinstance(ui.get("pinned_at"), str):
-                    pins.append((ui["pinned_at"], folder.name))
-            (folder / "versions").mkdir(exist_ok=True)
-            meta.pop("versions", None)
-            _atomic_write(folder / "meta.json", json.dumps(meta, indent=1))
-        if pins:
-            state = _read_json(root / GALLERY_FILE)
-            state = state if isinstance(state, dict) else {}
-            kept = [i for i in state.get("pinned") or [] if isinstance(i, str)]
-            state["pinned"] = kept + [i for _, i in sorted(pins) if i not in kept]
-            _atomic_write(root / GALLERY_FILE, json.dumps(state))
-        for folder in folders:  # only once the pins are in gallery.json: a cut-short run reads ui.json again
-            (folder / "ui.json").unlink(missing_ok=True)
+    with _database(write=True) as db:
+        db.execute("UPDATE gallery SET state=?", (json.dumps(state),))

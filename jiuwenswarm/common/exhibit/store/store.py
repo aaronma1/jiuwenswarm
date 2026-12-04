@@ -1,14 +1,8 @@
-"""Exhibit storage: which backend keeps the exhibits, and what every backend provides.
+"""Exhibit storage shared by the agent tool and gallery.
 
-The same contract as the Exhibit plugin's store (jwswarm-plugin-exhibit, plugin/exhibit/store/store.py), so the
-built-in feature and the plugin move to a database the same way. BACKEND picks it:
-    "local"   store_local.py: files under the tenant's workspace root (<workspace root>/exhibits)
-    "remote"  store_remote.py: the database API (not written yet)
-
-Both backends define every function in FUNCTIONS with the same parameters (a test checks), so the exhibit logic
-(jiuwenswarm.common.exhibit.exhibits), the tool, the rail and the Gateway work with either. This module puts the
-chosen backend's functions here, so callers use store.load_meta(...) and never see which backend it is. Only plain
-reads and writes live in a backend: the rules (ids, titles, version numbers, page checks) stay in exhibits.py.
+The local backend keeps each tenant's authored HTML and gallery state in SQLite. Both backends expose the same
+functions. A checked page and its version metadata must commit together. The remote backend is reserved for a
+future service.
 """
 
 from __future__ import annotations
@@ -30,7 +24,7 @@ BACKEND = "local"
 FUNCTIONS = (
     # exhibit records (meta.json)
     "exists", "load_meta", "save_meta", "save_new_exhibit", "list_metas", "ids_with_code", "code_in_use",
-    "delete_exhibit",
+    "delete_exhibit", "created_in_prompt", "find_draft", "stage_version", "publish_draft", "save_checked_version",
     # versions
     "load_exhibit_html", "save_new_exhibit_html", "version_head",
     # saved data

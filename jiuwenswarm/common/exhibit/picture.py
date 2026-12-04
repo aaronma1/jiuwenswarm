@@ -145,7 +145,10 @@ def _make(exhibit_id: str, version: int, dark: bool) -> dict[str, Any] | None:
         if not data.startswith(b"\x89PNG"):
             return None
         try:
-            store.update_exhibit_thumbnail(exhibit_id, version, dark, picture_build(), data)
+            with store.LOCK:
+                if store.load_exhibit_html(exhibit_id, version) != page:
+                    return None  # A later show in this prompt refined the same numbered version.
+                store.update_exhibit_thumbnail(exhibit_id, version, dark, picture_build(), data)
         except (OSError, exhibits.ExhibitError):
             return None
         return store.load_exhibit_thumbnail(exhibit_id, dark)

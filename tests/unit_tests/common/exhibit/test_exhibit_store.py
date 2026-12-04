@@ -1,13 +1,13 @@
 """Tests for the built-in Exhibit storage: ids, versions, edits, saved data, titles, sessions, pins and deletion.
 
-The exhibit logic (exhibits.py) on the local store backend, in the Exhibit plugin's layout.
+The exhibit logic (exhibits.py) on the local store backend, in a tenant-local SQLite database.
 """
 
 from __future__ import annotations
 
 import itertools
 import json
-import os
+import sqlite3
 import threading
 from pathlib import Path
 
@@ -15,7 +15,7 @@ import pytest
 
 from jiuwenswarm.common.exhibit import exhibits, locate
 from jiuwenswarm.common.exhibit.exhibits import ExhibitError
-from jiuwenswarm.common.exhibit.store import store, store_local
+from jiuwenswarm.common.exhibit.store import store
 
 LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 
@@ -42,11 +42,13 @@ def test_save_creates_an_exhibit_and_wraps_body_html(root):
     meta, version = _save()
     assert version == 1
     assert meta["id"].startswith("test-exhibit-")
-    saved = (root / meta["id"] / "versions" / "1" / "page.html").read_text(encoding="utf-8")
+    saved = store.load_exhibit_html(meta["id"], 1)
     assert "<!doctype html>" in saved
     assert "<p>Hello</p>" in saved
-    stored = json.loads((root / meta["id"] / "meta.json").read_text(encoding="utf-8"))
-    record = json.loads((root / meta["id"] / "versions" / "1" / "meta.json").read_text(encoding="utf-8"))
+    with sqlite3.connect(root / "exhibits.sqlite3") as db:
+        stored = json.loads(db.execute("SELECT meta FROM exhibits").fetchone()[0])
+        record = json.loads(db.execute("SELECT record FROM versions").fetchone()[0])
+    assert not (root / meta["id"]).exists()
     assert record["version"] == 1 and record["preset"] == "freeform"  # each version keeps its own record
     assert stored["view"] == "page" and stored["selected_version"] == 1
 
@@ -54,7 +56,7 @@ def test_save_creates_an_exhibit_and_wraps_body_html(root):
 def test_full_documents_are_kept_as_is(root):
     page = "<!DOCTYPE html><html><head></head><body>x</body></html>"
     meta, _ = _save(html=page)
-    assert (root / meta["id"] / "versions" / "1" / "page.html").read_text(encoding="utf-8") == page
+    assert store.load_exhibit_html(meta["id"], 1) == page
 
 
 def test_a_new_version_keeps_the_exhibit_and_counts_up(root):
@@ -88,9 +90,7 @@ def test_bad_pages_and_titles_are_refused_with_error_codes(root):
 
 def test_exhibit_ids_are_checked_before_they_become_paths(root):
     for bad in ("../etc", "", "A B", "x" * 80, None, 5):
-        _fails("invalid_exhibit_id", store_local._exhibit_dir, bad)  # pylint: disable=protected-access
         _fails("invalid_exhibit_id", exhibits.load_meta, bad)
-    assert store_local._exhibit_dir("ok-123abc") == root / "ok-123abc"  # pylint: disable=protected-access
     assert "To make a new exhibit, leave exhibit_id out" in _fails("exhibit_not_found", exhibits.load_meta, "gone-000000").error
 
 
@@ -201,7 +201,7 @@ def test_exhibits_are_listed_newest_created_first_and_hidden_folders_are_skipped
     older_at, newer_at = "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"
     for meta, created in ((older, older_at), (newer, newer_at)):
         meta["created"] = created
-        (root / meta["id"] / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        store.save_meta(meta)
     _save(None, "<p>edited later</p>", exhibit_id=older["id"])  # updated, not created
     (root / ".deleted-x-123abc").mkdir()
     (root / ".deleted-x-123abc" / "meta.json").write_text(json.dumps({"id": "x-123abc", "title": "X"}), encoding="utf-8")
@@ -231,14 +231,9 @@ def test_exhibit_id_accepts_codes_and_references(root):
 def test_old_duplicate_codes_resolve_to_the_most_recent(root):
     older = _save("Older")[0]["id"]
     code = exhibits.code(older)
-    newer = root / f"newer-{code}"  # made before 0.2.2, when codes could repeat
-    (newer / "versions" / "1").mkdir(parents=True)
-    meta = json.loads((root / older / "meta.json").read_text(encoding="utf-8"))
-    (newer / "versions" / "1" / "page.html").write_text("<p>new</p>", encoding="utf-8")
-    (newer / "versions" / "1" / "meta.json").write_text('{"version": 1}', encoding="utf-8")
-    (newer / "meta.json").write_text(json.dumps({**meta, "id": newer.name, "title": "Newer"}), encoding="utf-8")
-    os.utime(root / older / "meta.json", (1, 1))
-    assert exhibits.resolve_exhibit_id("#" + code) == newer.name
+    newer = f"newer-{code}"
+    store.save_new_exhibit({**exhibits.load_meta(older), "id": newer, "title": "Newer"}, "<p>new</p>")
+    assert exhibits.resolve_exhibit_id("#" + code) == newer
 
 
 def test_the_chat_session_is_recorded_and_points_to_its_history(root, tmp_path, monkeypatch):
@@ -308,32 +303,17 @@ def test_the_selected_version_is_the_last_picked_and_a_new_version_selects_itsel
     assert exhibits.selected_version({"versions": [{}, {}], "selected_version": 9}) == 2  # out of range: the latest
 
 
-def test_delete_renames_the_folder_then_removes_it(root, monkeypatch):
+def test_delete_removes_the_exhibit_its_versions_and_pins_together(root):
     meta = _save()[0]
-    seen = []
-    real_rmtree = store_local.shutil.rmtree
-
-    def watch(path, *args, **kwargs):
-        seen.append((Path(path).name, Path(path).exists()))
-        return real_rmtree(path, *args, **kwargs)
-
-    monkeypatch.setattr(store_local.shutil, "rmtree", watch)
+    exhibits.set_pinned(meta["id"], True)
+    store.update_exhibit_thumbnail(meta["id"], 1, False, "build", b"png")
     exhibits.delete_exhibit(meta["id"])
-    assert (store_local.DELETED_PREFIX + meta["id"], True) in seen  # the renamed folder is what gets removed
-    assert not (root / meta["id"]).exists()
-    assert not (root / (store_local.DELETED_PREFIX + meta["id"])).exists()
-    assert exhibits.list_exhibits() == []
-    _fails("exhibit_not_found", exhibits.delete_exhibit, meta["id"])
-
-
-def test_a_folder_being_deleted_is_not_found_by_code(root):
-    meta = _save()[0]
-    trash = root / (store_local.DELETED_PREFIX + meta["id"])
-    (root / meta["id"]).rename(trash)  # as far as a delete got
-    assert exhibits.resolve_exhibit_id(exhibits.code(meta["id"])) == exhibits.code(meta["id"])
+    with sqlite3.connect(root / "exhibits.sqlite3") as db:
+        for table in ("exhibits", "versions", "pictures"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+        assert json.loads(db.execute("SELECT state FROM gallery").fetchone()[0])["pinned"] == []
     assert exhibits.find_exhibit(exhibits.code(meta["id"])) is None
-    assert store.code_in_use(exhibits.code(meta["id"]))  # its code isn't given out again meanwhile
-    assert exhibits.list_exhibits() == []
+    _fails("exhibit_not_found", exhibits.delete_exhibit, meta["id"])
 
 
 def test_the_format_is_picked_when_made_and_never_changes(root):
@@ -353,7 +333,8 @@ def test_the_format_is_picked_when_made_and_never_changes(root):
 def test_the_format_is_kept_through_new_versions(root):
     meta = _save(first_view="slides")[0]
     _save(None, "<h2>Two</h2><p>b</p>", exhibit_id=meta["id"])
-    saved = json.loads((root / meta["id"] / "meta.json").read_text(encoding="utf-8"))
+    with sqlite3.connect(root / "exhibits.sqlite3") as db:
+        saved = json.loads(db.execute("SELECT meta FROM exhibits WHERE id=?", (meta["id"],)).fetchone()[0])
     assert saved["view"] == "slides"
     assert "versions" not in saved  # each version keeps its own record
     assert exhibits.fixed_view(exhibits.load_meta(meta["id"])) == "slides"
@@ -366,14 +347,14 @@ def test_an_old_presets_format_is_its_own(root):
     _fails("view_fixed", exhibits.check_view, deck, "page")
 
 
-def test_pins_are_kept_in_gallery_json_in_pin_order(root):
+def test_pins_are_kept_in_pin_order(root):
     meta, other = _save()[0], _save("Other")[0]
     assert not exhibits.is_pinned(meta["id"])
     assert exhibits.set_pinned(meta["id"], True) is True
     exhibits.set_pinned(other["id"], True)
     exhibits.set_pinned(meta["id"], True)  # pinning again keeps its place
     exhibits.rename_exhibit(meta["id"], "Renamed")  # other record changes leave the pins alone
-    assert json.loads((root / "gallery.json").read_text(encoding="utf-8")) == {"pinned": [meta["id"], other["id"]]}
+    assert store.load_gallery() == {"pinned": [meta["id"], other["id"]]}
     assert exhibits.set_pinned(meta["id"], False) is False
     assert exhibits.pinned_ids() == [other["id"]]
     _fails("exhibit_not_found", exhibits.set_pinned, "no-such-exhibit", True)
@@ -409,10 +390,9 @@ def test_pictures_are_kept_with_the_exhibit_one_per_colour_scheme(root):
     store.update_exhibit_thumbnail(meta["id"], 2, True, "abc12345", b"png-dark")
     kept = store.load_exhibit_thumbnail(meta["id"], False)
     assert (kept["png"], kept["version"], kept["build"]) == (b"png-2", 2, "abc12345")
-    assert sorted(p.name for p in (root / meta["id"]).glob("picture-*.png")) == [
-        "picture-v2-dark-abc12345.png", "picture-v2-light-abc12345.png"]
+    assert store.load_exhibit_thumbnail(meta["id"], True)["png"] == b"png-dark"
     exhibits.delete_exhibit(meta["id"])
-    assert not (root / meta["id"]).exists()  # its pictures go with it
+    assert store.load_exhibit_thumbnail(meta["id"], True) is None
 
 
 def test_exhibits_made_from_old_presets_keep_working_and_change_freely(root):
@@ -431,7 +411,7 @@ def test_exhibits_made_from_old_presets_keep_working_and_change_freely(root):
     stripped = exhibits.load_meta(deck["id"])
     stripped["versions"][0].pop("preset")
     stripped.pop("view", None)
-    (root / deck["id"] / "meta.json").write_text(json.dumps(stripped), encoding="utf-8")
+    store.save_meta(stripped)
     assert exhibits.exhibit_kind(stripped) == "slides"
     assert exhibits.exhibit_kind(stripped) == "slides"  # cached by file
     # No format to keep any more: an old deck's next version can be any page, and it opens in Slides.
@@ -484,22 +464,6 @@ def test_the_store_lock_is_reentrant_and_a_file_lock_beside_the_exhibits(root):
             exhibits.apply_data_op(exhibit_id, {"op": "set", "key": "a", "value": 1})  # takes it a third time
     assert (root / ".locks" / "store.lock").is_file()
     assert [m["id"] for m in exhibits.list_exhibits()] == [exhibit_id]  # the locks folder isn't an exhibit
-
-
-def test_atomic_writes_replace_the_file_whole(root):
-    write, write_bytes = store_local._atomic_write, store_local._atomic_write_bytes  # pylint: disable=protected-access
-    target = root / "x" / "file.txt"
-    write(target, "one")
-    write(target, "two")
-    assert target.read_text(encoding="utf-8") == "two"
-    write_bytes(target, bytes([0, 1]))
-    assert target.read_bytes() == bytes([0, 1])
-    assert [p.name for p in target.parent.iterdir()] == ["file.txt"]
-    # A failure leaves no temporary file behind.
-    (target.parent / "dir").mkdir()
-    with pytest.raises(OSError):
-        write_bytes(target.parent / "dir", b"z")  # can't replace a folder
-    assert sorted(p.name for p in target.parent.iterdir()) == ["dir", "file.txt"]
 
 
 def test_session_ids_of_exhibits_without_sessions_are_empty():

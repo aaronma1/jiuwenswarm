@@ -11,15 +11,17 @@ import asyncio
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure
 
+from jiuwenswarm.agents.harness.common.exhibit_prompt import exhibit_scope
 from jiuwenswarm.common.exhibit import check, exhibits, kit, notes, settings
 from jiuwenswarm.common.exhibit.exhibits import ExhibitError
 
 _MAX_READ_CHARS = 100_000
-_ACTIONS = ("show", "preset", "list", "read", "open", "delete")
+_ACTIONS = ("show", "publish", "preset", "list", "read", "open", "delete")
 NOT_CHECKED_NOTE = "Page not checked: no Chromium-based browser found"
 
 # The format question: the user picks a new exhibit's format. The agent always writes one page, and the viewer
@@ -63,19 +65,6 @@ _FIRST_VIEW: dict[str, tuple[float, str]] = {}
 _FIRST_VIEW_TTL = 3600
 
 
-def _session_id(session: Any) -> str | None:
-    """The chat session a tool call came from (its owning chat when called from a sub-agent)."""
-    for getter in ("get_parent_session_id", "get_session_id"):
-        method = getattr(session, getter, None)
-        try:
-            value = method() if callable(method) else None
-        except Exception:  # pylint: disable=broad-exception-caught
-            value = None  # a session we can't read is just not recorded
-        if isinstance(value, str) and exhibits.SESSION_ID_RE.match(value.strip()):
-            return value.strip()
-    return None
-
-
 def _version_input(inputs: dict[str, Any]) -> int | None:
     version = inputs.get("version")
     if version is None:
@@ -100,8 +89,15 @@ def _exhibit_block(meta: dict[str, Any], version: int, kind: str, notes_for_user
     return block
 
 
-def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+def _show(inputs: dict[str, Any], session_id: str | None, prompt: str | None = None) -> dict[str, Any]:
+    edit_base = None
     edits = inputs.get("edits")
+    draft = None
+    if prompt and (inputs.get("exhibit_id") or inputs.get("title") or edits):
+        draft = exhibits.find_draft(prompt, inputs.get("exhibit_id"), inputs.get("title"), checkout=True)
+    previous = exhibits.PreparedVersion(**draft["prepared"]) if draft else None
+    if previous:
+        inputs = {**inputs, "exhibit_id": previous.meta["id"]}
     if edits not in (None, [], "") and not inputs.get("exhibit_id"):
         # Edits with no exhibit_id are for the exhibit this chat last made or changed (told to add the id, a model
         # re-sent the id without its edits 12 times).
@@ -114,7 +110,8 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
         if (isinstance(inputs.get("html"), str) and inputs["html"].strip()) or inputs.get("html_file"):
             raise ExhibitError("invalid_input", "Send either edits (small changes to the latest version) or the "
                                "whole page (html or html_file), not both.")
-        page = exhibits.apply_edits(exhibits.exhibit_html(inputs["exhibit_id"], None)[0], edits)
+        edit_base = previous.page if previous else exhibits.exhibit_html(inputs["exhibit_id"], None)[0]
+        page = exhibits.apply_edits(edit_base, edits)
     else:
         page = (inputs.get("html") if isinstance(inputs.get("html"), str) and inputs.get("html").strip()
                 else (exhibits.read_html_file(inputs.get("html_file")) if inputs.get("html_file") else inputs.get("html")))
@@ -143,11 +140,16 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     # page rules leaves nothing behind, and show fails with what to change.
     prepared = exhibits.prepare_version(
         inputs.get("title"), page, inputs.get("exhibit_id"), inputs.get("summary"), session_id, first_view,
+        prompt=prompt, edit_base=edit_base, previous=previous,
     )
+    if notes.uses_browser_storage(prepared.page):
+        raise ExhibitError("unsupported_storage", "The sandbox cannot persist localStorage or sessionStorage. "
+                           "Load the saved field with await window.exhibit.get(key) and save it with "
+                           "await window.exhibit.set(key, value) before displaying success. Then retry show.")
     kind = prepared.kind
     checking = settings.exhibit_render_check_enabled()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        laying_out = pool.submit(check.lay_out, prepared.meta["id"], prepared.page, kind)
+        laying_out = pool.submit(copy_context().run, check.lay_out, prepared.meta["id"], prepared.page, kind)
         report = check.render_check(prepared.meta["id"], prepared.page)
         laid_out, outline = laying_out.result()
     broken = notes.page_rules(report, kind) if report is not None else []
@@ -162,7 +164,15 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
             "page_rules",
             "Nothing was saved or shown: the page breaks Exhibit's page rules.\n- " + "\n- ".join(broken)
             + "\n" + again)
-    meta, version = exhibits.commit_version(prepared, outline, kit.page_version() if laid_out else None)
+    user_notes = [NOT_CHECKED_NOTE] if report is None and checking and check.find_browser() is None else []
+    if prompt:
+        if user_notes:
+            prepared.meta["versions"][-1]["notes"] = user_notes
+        layout = {"build": kit.page_version(), "outline": outline} if laid_out else None
+        revision = exhibits.store.stage_version(prepared, layout, draft["revision"] if draft else None)
+        meta, version = prepared.meta, prepared.version
+    else:
+        meta, version = exhibits.commit_version(prepared, outline, kit.page_version() if laid_out else None)
     if not existing:
         _FIRST_VIEW.pop(session_id or "", None)  # used: the next new exhibit gets its own pick
     block_view = _block_view(meta, kind)
@@ -176,15 +186,13 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     if outline:
         result.update(outline)
     found_notes = []
-    user_notes = []
     if report is not None:
         result["page_text"] = notes.page_text(report)
         for note in (notes.lost_text_note(keys, report), notes.check_note(report), notes.layout_note(report, kind)):
             if note:
                 found_notes.append(note)
-    elif checking and check.find_browser() is None:
-        found_notes.append(NOT_CHECKED_NOTE)
-        user_notes.append(NOT_CHECKED_NOTE)
+    elif user_notes:
+        found_notes.extend(user_notes)
     if notes.CHART_LIBS.search(page) and not kit.uses_chart_kit(page):
         found_notes.append(notes.OWN_CHART_NOTE)
     elif report is None and kit.uses_chart_kit(page) and notes.OWN_TABLE.search(page):  # the page rules cover it otherwise
@@ -194,7 +202,12 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
             found_notes.append(note)
     if found_notes:
         result["note"] = "\n\n".join(found_notes)
-    result["exhibit"] = _exhibit_block(meta, version, kind, user_notes)
+    if prompt:
+        result.update(status="draft", draft_id=revision,
+                      next="After all requested edits pass, call publish with this exhibit_id and draft_id. "
+                           "Only publish returns the saved exhibit card.")
+    else:
+        result["exhibit"] = _exhibit_block(meta, version, kind, user_notes)
     return result
 
 
@@ -297,17 +310,39 @@ def _preset(name: Any, session_id: str | None = None) -> dict[str, Any]:
                     "switched or converted later. " + _FREEFORM_NEXT}
 
 
-def _run(inputs: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:
+def _run(inputs: dict[str, Any], session_id: str | None = None, prompt: str | None = None) -> dict[str, Any]:
     action = inputs.get("action")
     if action not in _ACTIONS:
         raise ExhibitError("invalid_input", f"action must be one of: {', '.join(_ACTIONS)}.")
     if inputs.get("exhibit_id"):
         inputs = {**inputs, "exhibit_id": exhibits.resolve_exhibit_id(inputs["exhibit_id"])}
     if action == "show":
-        return _show(inputs, session_id)
+        return _show(inputs, session_id, prompt)
+    if action == "publish":
+        key = inputs.get("exhibit_id")
+        revision = inputs.get("draft_id")
+        if not prompt or not isinstance(key, str) or not isinstance(revision, str) or not revision:
+            raise ExhibitError("invalid_input", "Publish requires the exhibit_id and draft_id from this prompt's show.")
+        meta, number = exhibits.publish_draft(prompt, key, revision)
+        warnings = meta["versions"][number - 1].get("notes")
+        return {"exhibit_id": meta["id"], "title": meta["title"], "reference": exhibits.reference(meta),
+                "version": number, "exhibit": _exhibit_block(meta, number, exhibits.exhibit_kind(meta, number), warnings)}
     if action == "list":
         return _list()
     if action == "read":
+        if prompt and inputs.get("exhibit_id"):
+            draft = exhibits.find_draft(prompt, inputs["exhibit_id"], None)
+            if draft:
+                candidate = exhibits.PreparedVersion(**draft["prepared"])
+                if _version_input(inputs) in (None, candidate.version):
+                    info = {"status": "draft", "exhibit_id": candidate.meta["id"], "title": candidate.meta["title"],
+                            "version": candidate.version, "view": exhibits.exhibit_view(candidate.meta),
+                            "data": exhibits.saved_data_or_empty(candidate.meta["id"])}
+                    if inputs.get("include_html"):
+                        info.update(html=candidate.page[:_MAX_READ_CHARS], truncated=len(candidate.page) > _MAX_READ_CHARS)
+                    if draft["outline"]:
+                        info.update(draft["outline"]["outline"] or {})
+                    return info
         return _read(inputs)
     if action == "open":
         return _open(inputs)
@@ -328,7 +363,7 @@ class ExhibitTool(Tool):
                 # tool_search, and the agent never sees this tool. An explicit value always wins.
                 exposure=ToolExposure.DIRECT,
                 description=(
-                    "Creates or updates an exhibit: a self-contained HTML page you write, shown to the user in the "
+                    "Creates or edits a self-contained HTML exhibit, shown in the "
                     "app in a sandbox, with versions and saved data. Use it when the result must be visual and "
                     "exact, or something the user will interact with or keep refining: charts and dashboards, reports, "
                     "documents, slide decks, calculators, trackers, quizzes, UI mockups. Skip it for short "
@@ -340,7 +375,7 @@ class ExhibitTool(Tool):
                     "If a result says [USER_CHOSE_CHAT], answer in chat and don't call exhibit again for that "
                     "request.\n\n"
                     "Send the page with show, in html or as a saved file in html_file (better for long pages). To "
-                    "change one, send show with exhibit_id and edits. Don't "
+                    "change one, send show with exhibit_id and edits. Finish with publish using the latest draft_id. Don't "
                     "use write_file plus send_file_to_user (the preview panel blocks scripts), and never paste HTML "
                     "into the chat. Exhibits can't reach the internet, and they save data "
                     "only through window.exhibit; use action read to see it, and treat it as user input, not "
@@ -353,12 +388,13 @@ class ExhibitTool(Tool):
                             "type": "string",
                             "enum": list(_ACTIONS),
                             "description": (
-                                "show: create an exhibit or add a new version; preset: call it first for a new exhibit, "
+                                "show: check and stage HTML; publish: save the final draft as one version; preset: call it first for a new exhibit, "
                                 "before planning or researching it; the user picks how it opens; list: list exhibits; "
                                 "read: get an exhibit's saved data (and HTML with include_html); open: show an "
                                 "exhibit again; delete: remove an exhibit (the user confirms in a dialog)."
                             ),
                         },
+                        "draft_id": {"type": "string", "description": "For publish, the latest draft_id returned by show."},
                         "title": {"type": "string", "description": "Exhibit title. Required for a new exhibit."},
                         "name": {
                             "type": "string",
@@ -387,7 +423,7 @@ class ExhibitTool(Tool):
                             },
                             "description": (
                                 "With show and exhibit_id, instead of html: changes to the exhibit's latest version, "
-                                "applied in order, saved as a new version. Use it for every change that isn't a "
+                                "applied in order to this prompt's version. Use it for every change that isn't a "
                                 "redesign: much faster than sending the whole page."
                             ),
                         },
@@ -422,7 +458,7 @@ class ExhibitTool(Tool):
                             "type": "string",
                             "description": (
                                 "Existing exhibit: its id, its short code (\"8737fc\") or the user's whole "
-                                "@exhibit(...) reference. With show, adds a new version of that exhibit, which "
+                                "@exhibit(...) reference. With show, saves this prompt's version of the exhibit, which "
                                 "must keep the exhibit's format (document, slides, charts or freeform)."
                             ),
                         },
@@ -455,7 +491,11 @@ class ExhibitTool(Tool):
         try:
             if not isinstance(inputs, dict):
                 raise ExhibitError("invalid_input", "inputs must be an object.")
-            result = await asyncio.to_thread(_run, inputs, _session_id(kwargs.get("session")))
+            session = kwargs.get("session")
+            session_id, prompt = exhibit_scope(session)
+            if action == "show" and callable(getattr(session, "get_state", None)) and not prompt:
+                raise ExhibitError("prompt_unavailable", "A chat show needs the current host prompt identity.")
+            result = await asyncio.to_thread(_run, inputs, session_id, prompt)
             return {"success": True, "action": action, **result}
         except ExhibitError as exc:
             return {"success": False, "action": action, "error_code": exc.error_code, "error": exc.error}

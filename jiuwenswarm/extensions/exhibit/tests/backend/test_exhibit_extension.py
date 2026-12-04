@@ -302,7 +302,8 @@ async def test_update_refuses_bad_patches_without_changing_anything(root, channe
 @pytest.mark.asyncio
 async def test_an_unreadable_record_reads_as_no_exhibit(root, channel):
     # As in the plugin's store: an exhibit whose record can't be read is left out, not half shown.
-    exhibit_id = _save()
+    exhibit_id = "legacy-123abc"
+    (root / exhibit_id).mkdir(parents=True)
     (root / exhibit_id / "meta.json").write_text("{not json", encoding="utf-8")
     reply = await _call(channel, "exhibit.get", {"exhibit_id": exhibit_id})
     assert not reply["ok"] and reply["code"] == "exhibit_not_found"
