@@ -23,7 +23,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   Select,
-  Tabs,
   toast,
 } from '../../components/ui';
 import type { ExhibitView } from '../../types/message';
@@ -116,14 +115,14 @@ export interface ExhibitViewerProps {
   exhibitId: string;
   /** Version to open first; defaults to the latest. */
   version?: number;
-  /** View to open first; defaults to the exhibit's saved view. A preset exhibit's view is fixed. */
+  /** The exhibit's view as the chat card knows it, used until its record loads (then the record's fixed view). */
   initialView?: ExhibitView;
   /** Called after the user deleted the exhibit from the viewer. */
   onDeleted?: () => void;
 }
 
 /**
- * Shell around one exhibit page: header (title, view, version, pager, Export, Edit data, mention in
+ * Shell around one exhibit page: header (title, version, pager, Export, Edit data, mention in
  * chat), the page thumbnails, the sandboxed frame, the Edit data panel and the Quote button.
  *
  * The page runs in a srcdoc iframe with the shared HTML preview sandbox (scripts, no same-origin).
@@ -140,7 +139,6 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const [version, setVersion] = useState<number | undefined>(requestedVersion);
   /** The exhibit's selected version as stored: the viewer updates it when it shows another. */
   const selectedVersion = useRef<number | undefined>(undefined);
-  const [freeformView, setFreeformView] = useState<ExhibitView>(initialView ?? 'page');
   const [page, setPage] = useState<ExhibitPage | null>(null);
   const [error, setError] = useState<LoadError | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -164,9 +162,10 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const placeRestored = useRef(false);
   const thumbTimer = useRef(0);
 
-  // A preset (slides / document) has one fixed view; a freeform page can switch.
+  // Page, slides and document are separate formats: an exhibit is only ever shown in its own, which the server
+  // sends as meta.view. isFreeform: one page the viewer lays out (as opposed to an old preset's own pages).
   const isFreeform = !meta?.kind;
-  const view: ExhibitView = meta?.kind ? meta.kind : freeformView;
+  const view: ExhibitView = meta?.kind ? meta.kind : isExhibitView(meta?.view) ? meta.view : (initialView ?? 'page');
   const title = meta?.title || t('exhibits.untitled');
   const place = placeKey(exhibitId, view);
 
@@ -183,7 +182,6 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
         setMeta(loadedMeta);
         selectedVersion.current = loadedMeta.selected ?? loadedMeta.latest;
         setVersion((current) => current ?? selectedVersion.current);
-        setFreeformView((current) => (initialView ? current : isExhibitView(loadedMeta.view) ? loadedMeta.view : current));
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(toLoadError(err));
@@ -191,8 +189,6 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
     return () => {
       cancelled = true;
     };
-    // initialView only seeds the first render; re-running on it would refetch for no reason.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exhibitId, attempt]);
 
   useEffect(() => {
@@ -447,14 +443,6 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
     }
   }, [postToFrame, restorePlace, view]);
 
-  const handleViewChange = useCallback(
-    (next: ExhibitView) => {
-      setFreeformView(next);
-      void updateExhibit(exhibitId, { view: next }).catch(() => undefined);
-    },
-    [exhibitId],
-  );
-
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (view !== 'slides' || !pager || pager.total < 1) return;
@@ -493,10 +481,6 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
       .finally(() => setBusy(false));
   }, [exhibitId, onDeleted, t, title]);
 
-  const viewItems = useMemo(
-    () => VIEWS.map((value) => ({ value, label: t(`exhibits.view.${value}`) })),
-    [t],
-  );
   const versionOptions = useMemo(() => {
     const versions = meta?.versions?.length
       ? meta.versions.map((entry) => entry.version)
@@ -565,9 +549,6 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
             {title}
           </button>
         )}
-        {meta && isFreeform ? (
-          <Tabs items={viewItems} value={view} onChange={handleViewChange} ariaLabel={t('exhibits.viewSwitch')} wrapperTestId="exhibit-viewer-views" />
-        ) : null}
         {versionOptions.length > 1 ? (
           <Select
             className="w-[124px]"

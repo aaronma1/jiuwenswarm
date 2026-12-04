@@ -3,8 +3,9 @@
 """Dialogs and guards for the exhibit tool, enforced in code instead of left to the agent.
 
 1. Preset question: before a new exhibit is written, the agent calls `exhibit` preset and the user
-   picks how it first opens: Document, Slides or Freeform. The agent always writes one page; the
-   pick only sets the view it opens in. A new exhibit can't be shown until they have picked.
+   picks its format: Document, Slides or Freeform. The agent always writes one page; the pick is
+   the only view it is ever shown in (formats don't convert). A new exhibit can't be shown until
+   they have picked.
 2. Delete confirmation: every `exhibit` delete asks "Delete '<title>'?". Picking Delete lets the
    call run with confirm set; anything else cancels it.
 3. Skill guard: `exhibit` show is refused until the agent has loaded the exhibit capability of
@@ -21,8 +22,8 @@ interrupt is owned by this rail: on resume the host hands the answer to this rai
 the permission rail for the resumed call, so no ordering trick is needed.
 
 - The `preset` call is paused and the user picks Document, Slides or Freeform. The paused call
-  then runs with their pick written into it, and the rail remembers it as the view the new exhibit
-  opens in. Later preset calls before it is shown reuse it.
+  then runs with their pick written into it, and the rail remembers it as the new exhibit's
+  format. Later preset calls before it is shown reuse it.
 - The dialog also offers "None of the above" (answer in chat) unless the user's message this turn
   mentions an exhibit, they already picked a kind of exhibit in this chat, or they answered in their
   own words this turn. Picking it cancels the call and tells the agent to answer in chat instead.
@@ -766,7 +767,7 @@ class ExhibitFormatRail(BaseInterruptRail):
         if self._stateful(ctx) and not gate.get("skill_loaded"):
             return self.reject(tool_result=_LOAD_SKILL)
         if action == "show" and not _is_new_show(args):
-            return approve()  # an edit: never asked; the exhibit keeps the view it was last seen in
+            return approve()  # an edit: never asked; the exhibit keeps its format
         if gate.get("declined_this_turn"):
             return self.reject(tool_result=_DECLINED_THIS_TURN)
         if action == "show":

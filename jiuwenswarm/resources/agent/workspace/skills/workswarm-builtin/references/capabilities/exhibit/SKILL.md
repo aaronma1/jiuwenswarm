@@ -14,25 +14,25 @@ Give the user a working exhibit, not a description of one. An exhibit is one int
 - The app shows each exhibit as a card in your reply, and clicking it opens the exhibit in the right-hand panel. Don't paste a link or a file path for it, and don't say it opened in a browser.
 - Only say an exhibit exists if the result has `"success": true` and an `exhibit` block. Any other result (an error, or text such as `[PERMISSION_DENIED]` or `[USER_CHOSE_CHAT]`) means nothing was shown: tell the user plainly instead of describing the exhibit as if it worked.
 
-The user sees every exhibit three ways and switches between them: as the page you wrote, as slides (cut at your headings) or as US Letter document pages. Each view exports: the page as HTML or PNG, slides and document pages as PDF, and every chart, diagram and drawing on its own as PNG, PDF or HTML. So a request for a PDF report, a deck or a chart image can still be an exhibit. For other formats (Word, PowerPoint), make the file instead.
+Every exhibit has one of three formats, picked by the user when it's made: the page you wrote (freeform), slides (cut at your headings) or US Letter document pages. The format is fixed: an exhibit is never switched or converted to another one. Each format exports: the page as HTML or PNG, slides and document pages as PDF, and every chart, diagram and drawing on its own as PNG, PDF or HTML. So a request for a PDF report, a deck or a chart image can still be an exhibit. For other formats (Word, PowerPoint), make the file instead.
 
 ## Workflow
 
-### 1. Call preset first: the user picks how it opens
+### 1. Call preset first: the user picks its format
 
 Call `preset` as soon as you know you'll make a new exhibit: your next call after reading these instructions, before you plan the page, gather data or read files for it. Don't work out the page's sections first; plan them once (see "Choosing the form") after the user has answered, since their answer can change what you write. Call it without a name:
 
 `{"action": "preset", "chat_alternative": "A PDF report with the summary table"}`
 
-Don't ask the user yourself; WorkSwarm asks them how the exhibit should open: as **document** pages, as **slides**, or as one scrolling page (**freeform**). Whatever they pick, you write the same thing: one page, as described below. Their pick only sets the view it opens in, and they can switch views any time.
+Don't ask the user yourself; WorkSwarm asks them which format the exhibit should be: **document** pages, **slides**, or one scrolling page (**freeform**). Whatever they pick, you write the same thing: one page, as described below. Their pick is the only way it is ever shown, and it can't be changed later.
 
-Because the page may be shown as slides or as document pages, write it in sections under headings (`<h2>`), one idea per section: the slides view starts a slide at each heading and keeps a section's content together. A first `<h1>` (with the paragraph after it) is the title slide, a heading above the slide level gets a section slide of its own, an `<hr>` starts a new slide, and a section too long for one slide carries on to a "(continued)" slide. A document page holds about 450 words of text, less with charts or diagrams. Don't add page numbers, print buttons, page sizes, slide navigation or separate slide markup of your own; Exhibit makes the slides and pages from your sections.
+For the slides and document formats, Exhibit lays your page out as slides or pages, so write it in sections under headings (`<h2>`), one idea per section: the slides view starts a slide at each heading and keeps a section's content together. A first `<h1>` (with the paragraph after it) is the title slide, a heading above the slide level gets a section slide of its own, an `<hr>` starts a new slide, and a section too long for one slide carries on to a "(continued)" slide. A document page holds about 450 words of text, less with charts or diagrams. Don't add page numbers, print buttons, page sizes, slide navigation or separate slide markup of your own; Exhibit makes the slides and pages from your sections.
 
-Edits to an existing exhibit never need `preset`: send `show` with its `exhibit_id` and `edits` (see step 4). It opens in the view the user last used.
+Edits to an existing exhibit never need `preset`: send `show` with its `exhibit_id` and `edits` (see step 4). It keeps its format.
 
 Unless the user asked for an exhibit, the question also offers "None of the above" (answer in chat). So pass `chat_alternative` with `preset`: the concrete thing you'd give in chat instead (you get it back if they pick that), in a few words, in the user's language, naming the file format when it's a file. For example "A bar chart of the scores as an SVG image", "A PDF report with the summary table" or "A Markdown table of the 20 tests with totals". Plain text is rarely the right alternative for a visual or interactive request.
 
-- If they pick a view, the result has `"preset"` and `"view"`, and you go on to write the page.
+- If they pick a format, the result has `"preset"` and `"view"`, and you go on to write the page.
 - If the result starts with `[USER_CHOSE_CHAT]`, give them the alternative you offered, in chat, and don't call `exhibit` again for that request.
 - If the result starts with `[USER_CANCELLED]`, they dismissed the question: reply briefly in chat and don't call `exhibit` again for that request.
 - If the result starts with `[USER_REPLIED]`, they answered in their own words: follow what they said. If they still want an exhibit, call `preset` again with the `name` that fits (`document`, `slides` or `freeform`).
@@ -220,7 +220,7 @@ To change an exhibit, send `edits` with its `exhibit_id`: each `old` is text cop
 - If an edit misses, nothing is saved: call `show` again with all the edits, fixed.
 - Send the whole page (`html` or `html_file`) only for a redesign, when most of the page changes. That goes for a page you first sent as a file too: fix it with `edits`, not by editing or rewriting the file and sending it again (each rewrite takes minutes, and WorkSwarm makes you read the whole file before overwriting it).
 
-The exhibit keeps the view the user last saw it in (`view` in the result: `page`, `slides` or `document`). If they ask for it as slides or as a document, tell them to switch with the Page / Slides / Document buttons at the top of the exhibit; there's nothing to rewrite. Some exhibits made before these views (a slide deck or document built from a sample page) keep their own layout: edit them like any page.
+The exhibit keeps its format (`view` in the result: `page`, `slides` or `document`); edits can't change it. If the user wants it in another format, that's a new exhibit: tell them, and if they want it, call `preset` (they pick the new format) and `show` the page without an `exhibit_id`. Some exhibits made before these views (a slide deck or document built from a sample page) keep their own layout: edit them like any page.
 
 ### 5. Read back what the user did
 

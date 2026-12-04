@@ -2,8 +2,8 @@
 
 A standalone HTML file has everything it needs inside it (its saved data, the page kit, and the chart and diagram
 libraries it uses), so it works offline when it is opened later. A PDF is that page printed by a headless Chromium-based
-browser with its own print layout and no network access; a freeform page can be printed as slides or as document
-pages. A document page can also be written as Markdown, with its charts as images. One chart or diagram of a page can
+browser with its own print layout and no network access; a freeform page in the Slides or Document format is printed as
+those slides or document pages. A document page can also be written as Markdown, with its charts as images. One chart or diagram of a page can
 be exported alone, as HTML or PDF. Standard library only: no openjiuwen imports.
 """
 
@@ -579,8 +579,8 @@ OFFERED = ("html", "md", "md-zip", "pdf", "png")
 def offered_formats(kind: str, view: str) -> list[str]:
     """The formats the viewer's Export menu offers for a version shown in a view, as the plugin's viewer did.
 
-    A freeform page in the Slides or Document view exports as a PDF of those slides or pages and nothing else (switch
-    the view to export another form). Otherwise: HTML always; Markdown for document pages; PDF for pages made from a
+    A freeform page in the Slides or Document format exports as a PDF of those slides or pages and nothing else (the
+    format is fixed, so there's no page form to export). Otherwise: HTML always; Markdown for document pages; PDF for pages made from a
     preset with a print layout (document, slides, charts); PNG (a picture the page draws of itself) always.
 
     Args:
@@ -609,8 +609,8 @@ def export(exhibit_id: str, fmt: str, *, version: int | None = None, view: str |
         fmt: "html" (standalone page), "pdf", "md" (one Markdown file, charts embedded as data URLs) or "md-zip"
             (the Markdown file and its charts as SVG files in images/).
         version: The version (the latest by default).
-        view: "slides" or "document" lays a freeform page out as that for a PDF; it changes nothing for other formats,
-            for pages made from a preset, or for a single item.
+        view: The exhibit's format (exhibits.fixed_view): "slides" or "document" lays a freeform page out as that for a
+            PDF; it changes nothing for other formats, for pages made from a preset, or for a single item.
         item: One chart or diagram to export alone, by the item rail's id ("chart:sales"); HTML or PDF only.
         item_name: The item's name, added to the file name.
 

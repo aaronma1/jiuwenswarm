@@ -61,8 +61,9 @@ async def _call(channel: FakeChannel, method: str, params):
     return reply
 
 
-def _save(title: str = "Sales", html: str = "<html><head></head><body><p>Hello</p></body></html>"):
-    meta, _ = exhibits.save_version(title, html)
+def _save(title: str = "Sales", html: str = "<html><head></head><body><p>Hello</p></body></html>",
+          first_view: str | None = None):
+    meta, _ = exhibits.save_version(title, html, first_view=first_view)
     return meta["id"]
 
 
@@ -148,7 +149,7 @@ async def test_page_policy_allows_no_host_but_the_lib_origin(root, channel):
 
 @pytest.mark.asyncio
 async def test_page_views_and_versions(root, channel):
-    exhibit_id = _save()
+    exhibit_id = _save(first_view="slides")
     exhibits.save_version("Sales", "<html><head></head><body>second</body></html>", exhibit_id=exhibit_id)
     latest = (await _call(
         channel, "exhibit.page", {"exhibit_id": exhibit_id, "view": "slides", "lib_base": LIB_BASE},
@@ -156,17 +157,21 @@ async def test_page_views_and_versions(root, channel):
     assert (latest["version"], latest["view"]) == (2, "slides")
     assert "second" in latest["html"] and "window.__exhibitMoldView = true" in latest["html"]
     first = (await _call(
-        channel, "exhibit.page", {"exhibit_id": exhibit_id, "version": 1, "view": "page", "lib_base": LIB_BASE},
+        channel, "exhibit.page", {"exhibit_id": exhibit_id, "version": 1, "view": "slides", "lib_base": LIB_BASE},
     ))["payload"]
     assert first["version"] == 1 and "second" not in first["html"]
 
 
 @pytest.mark.asyncio
-async def test_page_defaults_to_the_saved_view(root, channel):
-    exhibit_id = _save()
-    exhibits.set_view(exhibit_id, "document")
-    payload = (await _call(channel, "exhibit.page", {"exhibit_id": exhibit_id, "lib_base": LIB_BASE}))["payload"]
-    assert payload["view"] == "document"
+@pytest.mark.parametrize("asked", [None, "page", "slides", "document"])
+async def test_page_is_only_ever_shown_in_the_exhibits_format(root, channel, asked):
+    document = _save(first_view="document")
+    page = _save("Plain")
+    for exhibit_id, fixed in ((document, "document"), (page, "page")):
+        params = {"exhibit_id": exhibit_id, "lib_base": LIB_BASE, **({"view": asked} if asked else {})}
+        payload = (await _call(channel, "exhibit.page", params))["payload"]
+        assert payload["view"] == fixed
+        assert ('channel: "exhibit-thumbs"' in payload["html"]) == (fixed != "page")  # laid out as pages
 
 
 @pytest.mark.asyncio
@@ -262,13 +267,15 @@ async def test_data_over_one_megabyte_is_refused_and_keeps_the_old_data(root, ch
 
 
 @pytest.mark.asyncio
-async def test_update_changes_view_and_title(root, channel):
-    exhibit_id = _save()
+async def test_update_renames_but_never_changes_the_format(root, channel):
+    exhibit_id = _save(first_view="slides")
+    switched = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "view": "page", "title": "Renamed"})
+    assert not switched["ok"] and switched["code"] == "view_fixed"
+    meta = exhibits.load_meta(exhibit_id)
+    assert exhibits.exhibit_view(meta) == "slides" and meta["title"] == "Sales"  # nothing changed
     reply = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "view": "slides", "title": "Renamed"})
     assert reply["ok"], reply
     assert reply["payload"]["view"] == "slides" and reply["payload"]["title"] == "Renamed"
-    assert exhibits.exhibit_view(exhibits.load_meta(exhibit_id)) == "slides"
-    assert exhibits.load_meta(exhibit_id)["title"] == "Renamed"
     only_title = await _call(channel, "exhibit.update", {"exhibit_id": exhibit_id, "title": "Again"})
     assert only_title["payload"]["title"] == "Again" and only_title["payload"]["view"] == "slides"
 
@@ -551,7 +558,7 @@ async def test_export_markdown_and_zip_of_a_document_page(root, channel):
 
 
 @pytest.mark.asyncio
-async def test_export_pdf_prints_a_freeform_page_as_the_asked_view(root, channel, monkeypatch):
+async def test_export_pdf_prints_a_freeform_page_in_its_own_format(root, channel, monkeypatch):
     printed = []
 
     def fake_pdf(page, mold=None):
@@ -559,14 +566,17 @@ async def test_export_pdf_prints_a_freeform_page_as_the_asked_view(root, channel
         return b"%PDF-1.4 fake\n%%EOF"
 
     monkeypatch.setattr(export, "pdf", fake_pdf)
-    exhibit_id = _save("Findings", CHART_PAGE)
-    plain = await _call(channel, "exhibit.export", {"exhibit_id": exhibit_id, "format": "pdf"})
-    assert _decoded(plain).startswith(b"%PDF") and plain["payload"]["mime_type"] == "application/pdf"
-    slides = await _call(channel, "exhibit.export", {"exhibit_id": exhibit_id, "format": "pdf", "view": "slides"})
-    document = await _call(channel, "exhibit.export", {"exhibit_id": exhibit_id, "format": "pdf", "view": "document"})
-    assert (plain["payload"]["file_name"], slides["payload"]["file_name"], document["payload"]["file_name"]) == (
-        "Findings.pdf", "Findings (slides).pdf", "Findings.pdf")
-    assert printed == [None, "slides", "document"]
+    names = []
+    for fixed in ("page", "slides", "document"):
+        exhibit_id = _save(f"Findings {fixed}", CHART_PAGE, first_view=fixed)
+        # Whatever view the request names, the exhibit prints as its own format.
+        for asked in (None, "page", "slides", "document"):
+            reply = await _call(channel, "exhibit.export", {
+                "exhibit_id": exhibit_id, "format": "pdf", **({"view": asked} if asked else {})})
+            assert _decoded(reply).startswith(b"%PDF") and reply["payload"]["mime_type"] == "application/pdf"
+            names.append(reply["payload"]["file_name"])
+    assert printed == [None] * 4 + ["slides"] * 4 + ["document"] * 4
+    assert names == ["Findings page.pdf"] * 4 + ["Findings slides (slides).pdf"] * 4 + ["Findings document.pdf"] * 4
 
 
 @pytest.mark.asyncio
@@ -639,7 +649,10 @@ async def test_page_says_what_the_viewer_offers_and_labels_the_rail_in_its_langu
     assert '"copy": "Copy"' in english["html"]
     chinese = (await _call(channel, "exhibit.page", {**params, "lang": "zh-CN"}))["payload"]
     assert '"copy": "复制"' in chinese["html"]
-    slides = (await _call(channel, "exhibit.page", {**params, "view": "slides"}))["payload"]
+    still_page = (await _call(channel, "exhibit.page", {**params, "view": "slides"}))["payload"]
+    assert still_page["view"] == "page" and still_page["exports"] == ["html", "png"]  # no slides form to export
+    deck_id = _save("Deck", "<html><head></head><body><p>x</p></body></html>", first_view="slides")
+    slides = (await _call(channel, "exhibit.page", {**params, "exhibit_id": deck_id}))["payload"]
     assert slides["exports"] == ["pdf"]
     plain = (await _call(channel, "exhibit.page", {**params, "exhibit_id": _save()}))["payload"]
     assert plain["items"] is False
