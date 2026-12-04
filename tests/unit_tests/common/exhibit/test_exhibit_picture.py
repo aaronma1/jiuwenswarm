@@ -69,6 +69,16 @@ def test_the_page_is_pictured_calm_on_its_saved_data_without_network(root, brows
     assert '"count": 41' in page  # the standalone bridge carries the saved data
 
 
+@pytest.mark.parametrize("fixed", ["page", "slides", "document"])
+def test_the_exhibit_is_pictured_in_its_own_format(root, browser, fixed):
+    exhibit_id = exhibits.save_version("Pictured", "<h2>A</h2><p>x</p>", first_view=fixed)[0]["id"]
+    picture.gallery_picture(exhibit_id, 1)
+    page = browser.pages[0]
+    assert ('<style data-exhibit-kit="mold">' in page) == (fixed != "page")
+    assert ("window.__exhibitMoldView = true" in page) == (fixed == "slides")  # its first slide, as the viewer shows it
+    assert "exhibit-thumbs-request" not in page and "thumbnail = false" not in page  # no thumbnails, no deck controls
+
+
 def test_dark_pictures_are_kept_apart(root, browser):
     exhibit_id = _save()
     picture.gallery_picture(exhibit_id, 1, dark=True)

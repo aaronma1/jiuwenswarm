@@ -232,8 +232,9 @@ def view_for_kind(kind: str) -> str:
 
 
 def exhibit_view(meta: dict[str, Any]) -> str:
-    """The view an exhibit opens in ("page", "slides" or "document"): the last one it was shown in, or for a new
-    exhibit the one picked in the format question."""
+    """The view an exhibit is shown in ("page", "slides" or "document"): the one picked in the format question when
+    it was made. It is the exhibit's format and doesn't change (exhibits from before formats were fixed keep the view
+    they were last shown in)."""
     view = meta.get("view")
     return view if view in VIEWS else "page"
 
@@ -263,27 +264,42 @@ def exhibit_kind(meta: dict[str, Any], version: int | None = None) -> str:
 
 
 def display_kind(meta: dict[str, Any], version: int | None = None) -> str:
-    """The icon an exhibit gets: an old preset version's kind, else the view it was last seen in."""
+    """The icon an exhibit gets: an old preset version's kind, else its format."""
     kind = exhibit_kind(meta, version)
     if kind != "freeform":
         return kind
     return {"slides": "slides", "document": "document"}.get(exhibit_view(meta), "freeform")
 
 
-def set_view(exhibit_id: Any, view: Any) -> str:
-    """Remember the view an exhibit opens in.
+def fixed_view(meta: dict[str, Any], version: int | None = None) -> str:
+    """The only view a version of an exhibit (the latest by default) is shown in: an old preset's own view, else the
+    exhibit's format (exhibit_view). Page, slides and document are separate formats: one never converts to another."""
+    kind = exhibit_kind(meta, version)
+    return view_for_kind(kind) if kind in ("slides", "document") else exhibit_view(meta)
+
+
+def check_view(meta: dict[str, Any], view: Any, version: int | None = None) -> str:
+    """The exhibit's fixed view, after making sure an asked-for view (None for none) is that one.
 
     Raises:
-        ExhibitError: The view isn't page, slides or document, or the exhibit doesn't exist.
+        ExhibitError: The view isn't page, slides or document, or it isn't the exhibit's format.
     """
-    if view not in VIEWS:
+    if view is not None and view not in VIEWS:
         raise ExhibitError("invalid_view", "view must be page, slides or document.")
-    with store.LOCK:
-        meta = load_meta(exhibit_id)
-        if meta.get("view") != view:
-            meta["view"] = view
-            store.save_meta(meta)
-    return view
+    fixed = fixed_view(meta, version)
+    if view is not None and view != fixed:
+        raise ExhibitError("view_fixed", f"This exhibit's format is {fixed}; it can't be shown as {view}.")
+    return fixed
+
+
+def set_view(exhibit_id: Any, view: Any) -> str:
+    """Confirm the view an exhibit is shown in. Formats are fixed, so this only accepts the exhibit's own view.
+
+    Raises:
+        ExhibitError: The view isn't page, slides or document, it isn't the exhibit's format, or the exhibit doesn't
+            exist.
+    """
+    return check_view(load_meta(exhibit_id), view)
 
 
 # ---------------------------------------------------------------- the selected version

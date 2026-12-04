@@ -316,26 +316,35 @@ def test_delete_removes_the_exhibit_its_versions_and_pins_together(root):
     _fails("exhibit_not_found", exhibits.delete_exhibit, meta["id"])
 
 
-def test_the_view_is_remembered_and_old_exhibits_open_in_their_old_format(root):
+def test_the_format_is_picked_when_made_and_never_changes(root):
     meta = _save()[0]
-    assert exhibits.exhibit_view(meta) == "page"
+    assert exhibits.exhibit_view(meta) == "page" and exhibits.fixed_view(meta) == "page"
     _fails("invalid_view", exhibits.set_view, meta["id"], "poster")
-    assert exhibits.set_view(meta["id"], "document") == "document"
-    assert exhibits.exhibit_view(exhibits.load_meta(meta["id"])) == "document"
-    assert exhibits.display_kind(exhibits.load_meta(meta["id"])) == "document"  # the icon follows the view
-    assert exhibits.exhibit_kind(exhibits.load_meta(meta["id"])) == "freeform"
-    assert _save("Opens as slides", "<p>x</p>", first_view="slides")[0]["view"] == "slides"
+    _fails("view_fixed", exhibits.set_view, meta["id"], "document")
+    assert exhibits.set_view(meta["id"], "page") == "page"  # its own format is accepted, and nothing changes
+    assert exhibits.exhibit_view(exhibits.load_meta(meta["id"])) == "page"
+    deck = _save("Opens as slides", "<p>x</p>", first_view="slides")[0]
+    assert deck["view"] == "slides" and exhibits.display_kind(deck) == "slides"  # the icon follows the format
+    assert exhibits.exhibit_kind(deck) == "freeform"
+    _fails("view_fixed", exhibits.set_view, deck["id"], "page")
     assert _save("Bad first view", "<p>x</p>", first_view="poster")[0]["view"] == "page"
 
 
-def test_the_last_view_is_kept_in_the_record(root):
+def test_the_format_is_kept_through_new_versions(root):
     meta = _save(first_view="slides")[0]
-    exhibits.set_view(meta["id"], "document")
+    _save(None, "<h2>Two</h2><p>b</p>", exhibit_id=meta["id"])
     with sqlite3.connect(root / "exhibits.sqlite3") as db:
-        saved = json.loads(db.execute("SELECT meta FROM exhibits").fetchone()[0])
-    assert saved["view"] == "document"
+        saved = json.loads(db.execute("SELECT meta FROM exhibits WHERE id=?", (meta["id"],)).fetchone()[0])
+    assert saved["view"] == "slides"
     assert "versions" not in saved  # each version keeps its own record
-    assert exhibits.exhibit_view(exhibits.load_meta(meta["id"])) == "document"
+    assert exhibits.fixed_view(exhibits.load_meta(meta["id"])) == "slides"
+
+
+def test_an_old_presets_format_is_its_own(root):
+    deck = _save("Deck", (LEGACY_PRESETS / "slides.html").read_text(encoding="utf-8"))[0]
+    assert exhibits.fixed_view(deck) == "slides"
+    assert exhibits.check_view(deck, None) == "slides"
+    _fails("view_fixed", exhibits.check_view, deck, "page")
 
 
 def test_pins_are_kept_in_pin_order(root):
@@ -344,7 +353,7 @@ def test_pins_are_kept_in_pin_order(root):
     assert exhibits.set_pinned(meta["id"], True) is True
     exhibits.set_pinned(other["id"], True)
     exhibits.set_pinned(meta["id"], True)  # pinning again keeps its place
-    exhibits.set_view(meta["id"], "slides")
+    exhibits.rename_exhibit(meta["id"], "Renamed")  # other record changes leave the pins alone
     assert store.load_gallery() == {"pinned": [meta["id"], other["id"]]}
     assert exhibits.set_pinned(meta["id"], False) is False
     assert exhibits.pinned_ids() == [other["id"]]
