@@ -207,17 +207,14 @@ def test_the_check_is_skipped_when_switched_off_or_when_there_is_no_browser(root
 def test_read_uses_a_kept_outline_and_never_lays_out_twice(root, monkeypatch):
     exhibit_id, version = _save()
     monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: pytest.fail("laid out again"))
-    path = root / exhibit_id / "versions" / "1" / "outline.json"
-    path.write_text(json.dumps({"build": "old", "outline": {"slides": [{"slide": 1, "title": "A"}]}}), encoding="utf-8")
+    exhibits.keep_outline(exhibit_id, version, "old", {"slides": [{"slide": 1, "title": "A"}]})
     kept = check.outline(exhibit_id, version, "freeform", kept_any=True)  # an earlier build's, taken as it is
     assert kept == {"slides": [{"slide": 1, "title": "A"}]}
     monkeypatch.setattr(check, "find_browser", lambda: None)
     assert check.outline(exhibit_id, version, "freeform") is None  # show wants this build's, and there is no browser
-    path.write_text(json.dumps({"build": "old", "outline": None}), encoding="utf-8")  # a layout that failed is kept as such
+    exhibits.keep_outline(exhibit_id, version, "old", None)  # a layout that failed is kept as such
     assert check.outline(exhibit_id, version, "freeform", kept_any=True) is None
-    path.write_text("{broken", encoding="utf-8")
-    assert check.outline(exhibit_id, version, "freeform", kept_any=True) is None
-    path.write_text(json.dumps({"build": kit.page_version(), "outline": {"pages": [{"page": 1}]}}), encoding="utf-8")
+    exhibits.keep_outline(exhibit_id, version, kit.page_version(), {"pages": [{"page": 1}]})
     assert check.outline(exhibit_id, version, "freeform") == {"pages": [{"page": 1}]}  # this build's: used by show too
 
 
@@ -243,7 +240,7 @@ def test_a_version_is_laid_out_once_per_view_and_kept(root, monkeypatch):
     assert len(fake.commands) == 2  # a freeform page is laid out in both views
     assert all("--virtual-time-budget=8000" in command for command in fake.commands)
     assert all('id = "exhibit-outline"' in page and 'const values = ' in page for page in fake.pages)
-    kept = json.loads((root / exhibit_id / "versions" / "1" / "outline.json").read_text(encoding="utf-8"))
+    kept = exhibits.load_outline(exhibit_id, version)
     assert kept == {"build": kit.page_version(), "outline": expected}
     assert check.outline(exhibit_id, version, "freeform") == expected  # kept: no third run
     assert len(fake.commands) == 2
@@ -471,8 +468,7 @@ def test_show_and_read_say_what_is_on_each_slide_and_page(browser):
     assert len(pages) >= 2
     assert "diagram: Approval flow" in pages[0]["has"]
     assert any(p.get("continues") == "Detail" for p in pages[1:]), pages
-    kept = locate.exhibits_root() / exhibit_id / "versions" / "1" / "outline.json"
-    assert json.loads(kept.read_text(encoding="utf-8"))["outline"] == outline
+    assert exhibits.load_outline(exhibit_id, version)["outline"] == outline
 
 
 def test_the_pages_own_drawings_are_named_in_the_outline(browser):

@@ -38,6 +38,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -47,6 +48,7 @@ from openjiuwen.harness.rails.interrupt.ask_user_rail import AskUserPayload, Ask
 from openjiuwen.harness.rails.interrupt.interrupt_base import BaseInterruptRail
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_disposition import CANCELLED, SKIPPED, normalize_disposition_text
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import current_root_decision_context
 from jiuwenswarm.common.exhibit import exhibits
 from jiuwenswarm.common.i18n import t
 
@@ -601,11 +603,20 @@ class ExhibitFormatRail(BaseInterruptRail):
         return supports_host_approval(ctx, self)
 
     # Hooks -----------------------------------------------------------------
+    async def on_user_message(self, ctx: Any) -> None:
+        """Keep one storage identity through model iterations, preset dialogs and interrupt resumes."""
+        if getattr(ctx.inputs, "source", None) == "steering":
+            # A steer is a new user input inside the same outer invocation.
+            ctx.session.update_state({exhibits.PROMPT_ID_STATE_KEY: uuid.uuid4().hex})
+
     async def before_invoke(self, ctx: Any) -> None:
         """Start of a turn: note whether the user's new message mentions an exhibit."""
         query = getattr(getattr(ctx, "inputs", None), "query", None)
         if not isinstance(query, str):
             return  # resuming after the dialog: keep this turn's state
+        root = current_root_decision_context()
+        if self._stateful(ctx):
+            ctx.session.update_state({exhibits.PROMPT_ID_STATE_KEY: root.request_id if root else uuid.uuid4().hex})
         gate = self._gate(ctx)
         self._failures.pop(self._chat(ctx), None)
         mentioned = _mentions_exhibit(query)

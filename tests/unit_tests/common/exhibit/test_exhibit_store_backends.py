@@ -60,8 +60,7 @@ def _old_exhibit(root: Path, exhibit_id: str, versions: int, *, ui: dict | None 
     return folder
 
 
-def test_exhibits_in_the_first_built_in_layout_are_converted_once(root, monkeypatch):
-    monkeypatch.setattr(store_local, "_converted", set())
+def test_exhibits_in_the_first_built_in_layout_are_converted_once(root):
     _old_exhibit(root, "report-aaaaaa", 2, ui={"view": "slides", "pinned_at": "2026-12-02T00:00:02"}, outline=True)
     _old_exhibit(root, "deck-bbbbbb", 1, ui={"pinned_at": "2026-12-02T00:00:01"})
     _old_exhibit(root, "plain-cccccc", 1)
@@ -76,15 +75,12 @@ def test_exhibits_in_the_first_built_in_layout_are_converted_once(root, monkeypa
     assert exhibits.exhibit_view(metas["report-aaaaaa"]) == "slides"  # ui.json's view, now in the record
     assert exhibits.pinned_ids() == ["deck-bbbbbb", "report-aaaaaa"]  # earliest pinned first
     assert exhibits.read_data("report-aaaaaa") == {"k": 1}
-    assert sorted(p.name for p in report.iterdir()) == ["data.json", "meta.json", "versions"]
-    assert "versions" not in json.loads((report / "meta.json").read_text(encoding="utf-8"))
-    backup = root / ".backup-old-layout" / "report-aaaaaa"
-    assert (backup / "v1.html").is_file() and (backup / "ui.json").is_file()  # copied before it was changed
+    assert (report / "v1.html").is_file() and (report / "ui.json").is_file()
+    assert "versions" in json.loads((report / "meta.json").read_text(encoding="utf-8"))
     assert exhibits.find_exhibit("#aaaaaa") == "report-aaaaaa"
 
 
-def test_a_cut_short_conversion_carries_on(root, monkeypatch):
-    monkeypatch.setattr(store_local, "_converted", set())
+def test_a_cut_short_conversion_carries_on(root):
     folder = _old_exhibit(root, "half-dddddd", 2, ui={"pinned_at": "2026-12-02T00:00:01"})
     # As far as an earlier run got: version 1 moved, the rest not.
     (folder / "versions" / "1").mkdir(parents=True)
@@ -93,12 +89,70 @@ def test_a_cut_short_conversion_carries_on(root, monkeypatch):
     assert [v["version"] for v in exhibits.load_meta("half-dddddd")["versions"]] == [1, 2]
     assert exhibits.exhibit_html("half-dddddd", 2)[0] == "<p>half-dddddd v2</p>"
     assert exhibits.pinned_ids() == ["half-dddddd"]
-    assert not (folder / "ui.json").exists()
+    assert (folder / "ui.json").is_file()  # originals can be opened by the older release
 
 
-def test_new_exhibits_are_not_touched_by_the_conversion(root, monkeypatch):
-    monkeypatch.setattr(store_local, "_converted", set())
+def test_new_exhibits_are_not_touched_by_the_conversion(root):
     meta, _ = exhibits.save_version("New", "<p>x</p>")
-    monkeypatch.setattr(store_local, "_converted", set())  # as in a new process
     assert exhibits.load_meta(meta["id"])["versions"][0]["version"] == 1
     assert not (root / ".backup-old-layout").exists()
+
+
+def test_pr4_import_survives_reopen_and_delete_without_resurrecting_files(root):
+    exhibit_id = "legacy-abc123"
+    folder = root / exhibit_id
+    version = folder / "versions" / "1"
+    version.mkdir(parents=True)
+    html = '<!DOCTYPE html><html><style>p{color:red}</style><p>例</p><script>run()</script></html>'
+    (version / "page.html").write_text(html, encoding="utf-8")
+    (version / "meta.json").write_text('{"version":1,"session_id":"web_old"}', encoding="utf-8")
+    (version / "outline.json").write_text('{"build":"old","outline":{"pages":[]}}', encoding="utf-8")
+    (folder / "meta.json").write_text(json.dumps({"id": exhibit_id, "title": "Legacy", "selected_version": 1,
+                                                  "view": "slides", "summary": "An interactive page"}), encoding="utf-8")
+    (folder / "data.json").write_text('{"sales":32}', encoding="utf-8")
+    (root / "gallery.json").write_text(json.dumps({"pinned": [exhibit_id]}), encoding="utf-8")
+    (folder / "picture-v1-dark-old.png").write_bytes(b"old picture")
+    assert exhibits.exhibit_html(exhibit_id, None) == (html, 1)
+    assert exhibits.load_meta(exhibit_id)["versions"][0]["session_id"] == "web_old"
+    assert exhibits.pinned_ids() == [exhibit_id] and exhibits.read_data(exhibit_id) == {"sales": 32}
+    assert store.load_exhibit_thumbnail(exhibit_id, True)["png"] == b"old picture"
+    assert store.load_exhibit_outline(exhibit_id, 1)["outline"] == {"pages": []}
+    (version / "page.html").write_text("changed on disk after import", encoding="utf-8")
+    assert store.load_exhibit_html(exhibit_id, 1) == html
+    exhibits.delete_exhibit(exhibit_id)
+    assert folder.exists() and exhibits.list_exhibits() == [] and exhibits.pinned_ids() == []
+
+
+def test_partial_import_rolls_back_and_retries(root):
+    folder = _old_exhibit(root, "one-aaaaaa", 2)
+    (folder / "v2.html").unlink()
+    with pytest.raises(FileNotFoundError):
+        exhibits.list_exhibits()
+    (folder / "v2.html").write_text("<p>recovered v2</p>", encoding="utf-8")
+    assert exhibits.exhibit_html("one-aaaaaa", 2) == ("<p>recovered v2</p>", 2)
+    assert len(exhibits.list_exhibits()) == 1
+
+
+def test_overlapping_checks_and_late_retries_preserve_the_final_pages(root):
+    first = exhibits.prepare_version("Audit", "<h1>One</h1>", prompt="first")
+    duplicate = exhibits.prepare_version("Audit", "<h1>Two</h1>", prompt="first")
+    saved, _ = exhibits.commit_version(first)
+    exhibit_id = saved["id"]
+    with pytest.raises(exhibits.ExhibitError, match="Retry show"):
+        exhibits.commit_version(duplicate)
+    early = exhibits.prepare_version(None, "<h1>Early</h1>", exhibit_id, prompt="first")
+    late = exhibits.prepare_version(None, "<h1>Late</h1>", exhibit_id, prompt="first")
+    exhibits.store.update_exhibit_thumbnail(exhibit_id, 1, False, "build", b"outdated")
+    assert exhibits.commit_version(late, {"pages": [1]}, "kit")[1] == 1
+    assert exhibits.store.load_exhibit_thumbnail(exhibit_id, False) is None
+    with pytest.raises(exhibits.ExhibitError, match="page changed"):
+        exhibits.commit_version(early)
+    exhibits.keep_outline(exhibit_id, 1, "kit", {"pages": ["old"]}, expected_page=first.page)
+    assert exhibits.load_outline(exhibit_id, 1)["outline"] == {"pages": [1]}
+    next_edit = exhibits.prepare_version(None, "<h1>Next</h1>", exhibit_id, prompt="second")
+    assert exhibits.commit_version(next_edit)[1] == 2
+    old_request = exhibits.prepare_version(None, "<h1>Retry</h1>", exhibit_id, prompt="first")
+    with pytest.raises(exhibits.ExhibitError, match="page changed"):
+        exhibits.commit_version(old_request)
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 2
+    assert "Late" in exhibits.exhibit_html(exhibit_id, 1)[0] and "Next" in exhibits.exhibit_html(exhibit_id, 2)[0]

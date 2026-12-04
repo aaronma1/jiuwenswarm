@@ -44,12 +44,14 @@ EDITS_HINT = ("with edits: call show with this exhibit_id and edits: [{old, new}
               "page (send the whole page only if most of it changes; if you sent it as an html_file, don't edit or "
               "rewrite that file, send the edits instead)")
 
+PROMPT_ID_STATE_KEY = "exhibit_prompt_id"
+
 __all__ = ["ExhibitError"]  # re-exported: callers catch exhibits.ExhibitError
 
 
 def now() -> str:
-    """The current UTC time as an ISO 8601 string with second precision."""
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    """The current UTC time as an ISO 8601 string with microsecond precision."""
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def load_meta(exhibit_id: Any) -> dict[str, Any]:
@@ -375,12 +377,15 @@ class PreparedVersion:
     page: str  # the page as saved: a whole HTML document
     new: bool  # the version creates the exhibit
     kind: str  # freeform, or an old preset's kind
+    prompt: str | None = None
+    creation_title: str | None = None
+    base_page: str | None = None
     changes: dict[str, Any] = field(default_factory=dict)  # record fields this version sets on an existing exhibit
 
 
 def prepare_version(
     title: Any, html: Any, exhibit_id: Any = None, summary: Any = None, session_id: str | None = None,
-    first_view: str | None = None,
+    first_view: str | None = None, *, prompt: str | None = None, edit_base: str | None = None,
 ) -> PreparedVersion:
     """A page as a new exhibit, or as the next version of an existing one, ready to check and then commit.
 
@@ -393,6 +398,8 @@ def prepare_version(
         summary: One line saying what the exhibit shows; derived from the page when missing.
         session_id: The chat session that made this version.
         first_view: For a new exhibit, the view it opens in (page, slides or document).
+        prompt: Host identity for the chat and current user input.
+        edit_base: The exact page a patch was applied to, for concurrent edit detection.
 
     Raises:
         ExhibitError: The page is empty or too large, the title is missing, the exhibit doesn't exist, or the page
@@ -412,6 +419,13 @@ def prepare_version(
         )
     kind = page_kind(html) or "freeform"  # an old preset's kind if the page still has its tag
     changes: dict[str, Any] = {}
+    creation_title = None
+    base_page = None
+    if prompt and not exhibit_id and isinstance(title, str) and title.strip():
+        creation_title = " ".join(title.split()).casefold()
+        exhibit_id = store.created_in_prompt(prompt, creation_title)
+        if exhibit_id:
+            title = None  # Keep the display title, including any duplicate-title suffix.
     if exhibit_id:
         meta = load_meta(exhibit_id)
         if "view" not in meta:  # made before 0.4.1: open in its old format's view
@@ -421,11 +435,14 @@ def prepare_version(
         # its change didn't arrive.
         latest = len(meta["versions"])
         renamed = isinstance(title, str) and title.strip() and title.strip() != meta.get("title")
-        if latest and not renamed:
+        if latest:
             try:
-                same = store.load_exhibit_html(meta["id"], latest) == wrap_document(html, meta["title"])
+                base_page = store.load_exhibit_html(meta["id"], latest)
+                same = not renamed and base_page == wrap_document(html, meta["title"])
             except OSError:
                 same = False
+            if edit_base is not None and base_page != edit_base:
+                raise ExhibitError("version_conflict", "The page changed during this edit. Read the latest version.")
             if same:
                 raise ExhibitError(
                     "no_change",
@@ -459,47 +476,15 @@ def prepare_version(
                                             **({"session_id": session_id} if session_id else {})}]
     meta["selected_version"] = version  # the new version is shown (selected_version)
     return PreparedVersion(meta=meta, version=version, page=wrap_document(html, meta["title"]), new=new,
-                           kind=kind, changes=changes)
+                           kind=kind, changes=changes, prompt=prompt, creation_title=creation_title, base_page=base_page)
 
 
 def commit_version(prepared: PreparedVersion, outline: dict[str, Any] | None = None,
                    build: str | None = None) -> tuple[dict[str, Any], int]:
-    """Save a prepared version that passed the check: its page, the exhibit's record and, if it was laid out, its
-    outline.
-
-    If another version of the exhibit was saved while this one was checked, this one goes after it, and changes to
-    the record made meanwhile (a rename in the viewer, a picked view) are kept: only the fields this version sets
-    change.
-
-    Args:
-        prepared: From prepare_version.
-        outline: The version's outline, when the check laid it out ({"slides", "pages"}, or None for one that failed).
-        build: The kit build the outline was laid out with; no outline is kept without it.
-
-    Returns:
-        The exhibit's record and the number the version was saved as.
-
-    Raises:
-        ExhibitError: The exhibit was deleted while the version was checked.
-    """
-    record = prepared.meta["versions"][-1]
+    """Save a checked page and its layout atomically, coalescing edits from the same user prompt."""
+    layout = {"build": build, "outline": outline} if build is not None else None
     with store.LOCK:
-        if prepared.new:
-            store.save_new_exhibit(prepared.meta, prepared.page)
-            version = prepared.version
-        else:
-            fresh = load_meta(prepared.meta["id"])
-            version = len(fresh["versions"]) + 1
-            store.save_new_exhibit_html(fresh["id"], version, prepared.page, {**record, "version": version})
-            fresh.update(prepared.changes)
-            fresh["selected_version"] = version
-            store.save_meta(fresh)
-        if build is not None:
-            try:
-                store.save_new_exhibit_outline(prepared.meta["id"], version, {"build": build, "outline": outline})
-            except OSError:
-                pass
-        return load_meta(prepared.meta["id"]), version
+        return store.save_checked_version(prepared, layout)
 
 
 def save_version(
@@ -638,10 +623,13 @@ def load_outline(exhibit_id: str, version: int) -> dict[str, Any] | None:
     return kept if isinstance(kept, dict) else None
 
 
-def keep_outline(exhibit_id: str, version: int, build: str, outline: dict[str, Any] | None) -> None:
+def keep_outline(exhibit_id: str, version: int, build: str, outline: dict[str, Any] | None,
+                 *, expected_page: str | None = None) -> None:
     """Keep an outline laid out for a version that had none (read fills one in)."""
     try:
-        store.save_new_exhibit_outline(exhibit_id, version, {"build": build, "outline": outline})
+        with store.LOCK:
+            if expected_page is None or store.load_exhibit_html(exhibit_id, version) == expected_page:
+                store.save_new_exhibit_outline(exhibit_id, version, {"build": build, "outline": outline})
     except (OSError, ExhibitError):
         pass
 

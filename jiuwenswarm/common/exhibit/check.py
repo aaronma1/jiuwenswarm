@@ -308,5 +308,5 @@ def outline(exhibit_id: str, version: int, kind: str, kept_any: bool = False) ->
     page, _ = exhibits.exhibit_html(exhibit_id, version)
     laid_out, result = lay_out(exhibit_id, page, kind)
     if laid_out:
-        exhibits.keep_outline(exhibit_id, version, kit.page_version(), result)
+        exhibits.keep_outline(exhibit_id, version, kit.page_version(), result, expected_page=page)
     return result

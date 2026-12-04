@@ -36,7 +36,6 @@ _STORE_HELPER = r"""
 import json, sys
 op = json.loads(sys.argv[1])
 from jiuwenswarm.common.exhibit import exhibits
-from jiuwenswarm.common.exhibit.locate import exhibits_root
 if op.get("install_skills"):
     from jiuwenswarm.common.utils import ensure_default_builtin_skills
     ensure_default_builtin_skills()
@@ -48,7 +47,10 @@ for seed in op.get("seed") or []:
     for key, value in (seed.get("data") or {}).items():
         exhibits.apply_data_op(meta["id"], {"op": "set", "key": key, "value": value})
 listed = [{**m, "reference": exhibits.reference(m), "data": exhibits.read_data(m["id"])} for m in exhibits.list_exhibits()]
-print("STORE_JSON " + json.dumps({"root": str(exhibits_root()), "exhibits": listed}))
+result = {"exhibits": listed}
+if "page" in op:
+    result["html"] = exhibits.exhibit_html(*op["page"])[0]
+print("STORE_JSON " + json.dumps(result))
 """
 
 def _notes_page(title, heading="Monthly totals", body="London gets about 615 mm a year and Seattle about 1000 mm."):
@@ -175,7 +177,7 @@ class _LiveExhibits:
         self.store(install_skills=True)
 
     def store(self, **op):
-        """Run the store helper in a child process bound to this data root; returns {"root", "exhibits"}."""
+        """Run the store helper in a child process bound to this data root; returns the stored exhibits and any requested page."""
         done = subprocess.run([sys.executable, "-B", "-c", _STORE_HELPER, json.dumps(op)], cwd=str(ROOT),
                               env={**os.environ, **self.env}, capture_output=True, text=True, timeout=120,
                               check=False)
@@ -186,8 +188,8 @@ class _LiveExhibits:
     def exhibits(self):
         return self.store()["exhibits"]
 
-    def folder(self, exhibit_id):
-        return Path(self.store()["root"]) / exhibit_id
+    def page(self, exhibit_id, version):
+        return self.store(page=[exhibit_id, version])["html"]
 
     async def run(self, prompt, *, answers=None, session_id=None):
         """Run one turn.
@@ -334,7 +336,8 @@ async def test_live_new_exhibit_asks_format_then_saves_it(live):
     assert [m["id"] for m in exhibits] == [block["exhibit_id"]], exhibits
     meta = exhibits[0]
     assert meta["view"] == "slides" and meta["title"] == block["title"], meta
-    page = (live.folder(block["exhibit_id"]) / "versions" / str(block["version"]) / "page.html").read_text(encoding="utf-8")
+    assert len(meta["versions"]) == block["version"] == 1
+    page = live.page(block["exhibit_id"], 1)
     assert "exhibit.chart(" in page, "the page draws its chart without the kit's exhibit.chart"
     assert "seattle" in page.lower() and "london" in page.lower()
 
@@ -360,10 +363,9 @@ async def test_live_edit_adds_a_version_without_asking(live):
     assert shown and shown[-1]["exhibit"]["exhibit_id"] == exhibit_id, turn.exhibit_outputs()
     meta = live.exhibits()[0]
     latest = max(v["version"] for v in meta["versions"])
-    assert latest >= 2, meta
-    folder = live.folder(exhibit_id)
-    assert (folder / "versions" / "1" / "page.html").read_text(encoding="utf-8").count("Monthly totals") == 1, "v1 was changed"
-    page = (folder / "versions" / str(latest) / "page.html").read_text(encoding="utf-8")
+    assert latest == 2, meta
+    assert live.page(exhibit_id, 1).count("Monthly totals") == 1, "v1 was changed"
+    page = live.page(exhibit_id, latest)
     assert "Yearly rainfall totals" in page and "Monthly totals" not in page, page[:2000]
 
 
@@ -417,7 +419,6 @@ async def test_live_delete_needs_confirmation(live):
     outputs = [o for o in deleted.exhibit_outputs("delete") if o.get("success") is True]
     assert outputs and exhibit_id in outputs[-1]["deleted"], deleted.exhibit_outputs()
     assert live.exhibits() == []
-    assert not live.folder(exhibit_id).exists()
 
 
 async def test_live_plain_question_makes_no_exhibit(live):
@@ -449,8 +450,8 @@ async def test_live_reference_edits_only_the_named_exhibit(live):
     assert set(after) == {target["id"], other["id"]}, after
     assert len(after[other["id"]]["versions"]) == 1, "the exhibit that wasn't referenced was changed"
     latest = max(v["version"] for v in after[target["id"]]["versions"])
-    assert latest >= 2, after[target["id"]]
-    page = (live.folder(target["id"]) / "versions" / str(latest) / "page.html").read_text(encoding="utf-8")
+    assert latest == 2, after[target["id"]]
+    page = live.page(target["id"], latest)
     assert "Yearly totals" in page and "Monthly totals" not in page
 
 

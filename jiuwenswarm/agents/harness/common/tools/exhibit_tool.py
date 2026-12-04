@@ -11,10 +11,12 @@ import asyncio
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolExposure
 
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import current_root_decision_context
 from jiuwenswarm.common.exhibit import check, exhibits, kit, notes, settings
 from jiuwenswarm.common.exhibit.exhibits import ExhibitError
 
@@ -99,7 +101,8 @@ def _exhibit_block(meta: dict[str, Any], version: int, kind: str, notes_for_user
     return block
 
 
-def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+def _show(inputs: dict[str, Any], session_id: str | None, prompt: str | None = None) -> dict[str, Any]:
+    edit_base = None
     edits = inputs.get("edits")
     if edits not in (None, [], "") and not inputs.get("exhibit_id"):
         # Edits with no exhibit_id are for the exhibit this chat last made or changed (told to add the id, a model
@@ -113,7 +116,8 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
         if (isinstance(inputs.get("html"), str) and inputs["html"].strip()) or inputs.get("html_file"):
             raise ExhibitError("invalid_input", "Send either edits (small changes to the latest version) or the "
                                "whole page (html or html_file), not both.")
-        page = exhibits.apply_edits(exhibits.exhibit_html(inputs["exhibit_id"], None)[0], edits)
+        edit_base, _ = exhibits.exhibit_html(inputs["exhibit_id"], None)
+        page = exhibits.apply_edits(edit_base, edits)
     else:
         page = (inputs.get("html") if isinstance(inputs.get("html"), str) and inputs.get("html").strip()
                 else (exhibits.read_html_file(inputs.get("html_file")) if inputs.get("html_file") else inputs.get("html")))
@@ -142,11 +146,12 @@ def _show(inputs: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     # page rules leaves nothing behind, and show fails with what to change.
     prepared = exhibits.prepare_version(
         inputs.get("title"), page, inputs.get("exhibit_id"), inputs.get("summary"), session_id, first_view,
+        prompt=prompt, edit_base=edit_base,
     )
     kind = prepared.kind
     checking = settings.exhibit_render_check_enabled()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        laying_out = pool.submit(check.lay_out, prepared.meta["id"], prepared.page, kind)
+        laying_out = pool.submit(copy_context().run, check.lay_out, prepared.meta["id"], prepared.page, kind)
         report = check.render_check(prepared.meta["id"], prepared.page)
         laid_out, outline = laying_out.result()
     broken = notes.page_rules(report, kind) if report is not None else []
@@ -295,14 +300,14 @@ def _preset(name: Any, session_id: str | None = None) -> dict[str, Any]:
             "next": f"The exhibit will open {_VIEW_OPENS[view]} (the user can switch views). " + _FREEFORM_NEXT}
 
 
-def _run(inputs: dict[str, Any], session_id: str | None = None) -> dict[str, Any]:
+def _run(inputs: dict[str, Any], session_id: str | None = None, prompt: str | None = None) -> dict[str, Any]:
     action = inputs.get("action")
     if action not in _ACTIONS:
         raise ExhibitError("invalid_input", f"action must be one of: {', '.join(_ACTIONS)}.")
     if inputs.get("exhibit_id"):
         inputs = {**inputs, "exhibit_id": exhibits.resolve_exhibit_id(inputs["exhibit_id"])}
     if action == "show":
-        return _show(inputs, session_id)
+        return _show(inputs, session_id, prompt)
     if action == "list":
         return _list()
     if action == "read":
@@ -385,7 +390,7 @@ class ExhibitTool(Tool):
                             },
                             "description": (
                                 "With show and exhibit_id, instead of html: changes to the exhibit's latest version, "
-                                "applied in order, saved as a new version. Use it for every change that isn't a "
+                                "applied in order to this prompt's version. Use it for every change that isn't a "
                                 "redesign: much faster than sending the whole page."
                             ),
                         },
@@ -420,7 +425,7 @@ class ExhibitTool(Tool):
                             "type": "string",
                             "description": (
                                 "Existing exhibit: its id, its short code (\"8737fc\") or the user's whole "
-                                "@exhibit(...) reference. With show, adds a new version of that exhibit, which "
+                                "@exhibit(...) reference. With show, saves this prompt's version of the exhibit, which "
                                 "must keep the exhibit's format (document, slides, charts or freeform)."
                             ),
                         },
@@ -453,7 +458,15 @@ class ExhibitTool(Tool):
         try:
             if not isinstance(inputs, dict):
                 raise ExhibitError("invalid_input", "inputs must be an object.")
-            result = await asyncio.to_thread(_run, inputs, _session_id(kwargs.get("session")))
+            session = kwargs.get("session")
+            root = current_root_decision_context()
+            session_id = root.session_id if root else _session_id(session)
+            get_state = getattr(session, "get_state", None)
+            prompt_id = get_state(exhibits.PROMPT_ID_STATE_KEY) if callable(get_state) and action == "show" else None
+            if not prompt_id and root:
+                prompt_id = root.request_id
+            prompt = json.dumps([session_id, prompt_id]) if session_id and prompt_id else None
+            result = await asyncio.to_thread(_run, inputs, session_id, prompt)
             return {"success": True, "action": action, **result}
         except ExhibitError as exc:
             return {"success": False, "action": action, "error_code": exc.error_code, "error": exc.error}

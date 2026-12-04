@@ -21,7 +21,10 @@ no other rules; exhibits.py keeps them. Errors the agent should see are raised a
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.exhibit.exhibits import PreparedVersion
 
 API_URL = ""  # the database API's address
 
@@ -153,3 +156,11 @@ def load_gallery() -> dict[str, Any]:
 def save_gallery(state: dict[str, Any]) -> None:
     """PUT gallery.json."""
     _todo("save_gallery")
+
+
+def created_in_prompt(prompt: str, title: str) -> str | None:
+    _todo("created_in_prompt")
+
+
+def save_checked_version(prepared: PreparedVersion, outline: dict[str, Any] | None) -> tuple[dict[str, Any], int]:
+    _todo("save_checked_version")

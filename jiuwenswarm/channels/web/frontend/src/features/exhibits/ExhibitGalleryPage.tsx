@@ -241,7 +241,7 @@ function Thumb({
   mini?: boolean;
 }) {
   const shown = item.selected ?? item.latest; // the version the user last picked, else the latest
-  const key = pictureKey(item.exhibit_id, shown, dark);
+  const key = pictureKey(item.exhibit_id, shown, dark, item.updated_at);
   const image = pictureCache.get(key);
   const ref = useCallback(
     (el: HTMLDivElement | null) => register(key, el, item.exhibit_id, shown),
