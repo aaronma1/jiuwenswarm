@@ -1,0 +1,11 @@
+/* The viewer's edit layer (edit.js): only in a stamped page shown in the viewer. */
+/* While something is selected or being typed in, the item rail steps aside (the viewer hides its Quote button). */
+html.exhibit-editing [data-exhibit-rail]:not([data-exhibit-edit]) { display: none !important; }
+html.exhibit-edit-dragging, html.exhibit-edit-dragging * { -webkit-user-select: none !important; user-select: none !important; cursor: grabbing !important; }
+[data-ex-texting] { outline: none !important; cursor: text; -webkit-user-modify: read-write; }
+@media print { [data-exhibit-edit] { display: none !important; } }
+/* Slides, as in Google Slides: while editing, what hangs off the slide shown stays visible (a drag may take an element
+   partly off it). The slide still cuts it everywhere this file isn't loaded: export, the gallery picture. */
+html.exhibit-edit-on.exhibit-slides-view .exhibit-page.active,
+html.exhibit-edit-on.exhibit-slides-view .exhibit-page.active .exhibit-slide,
+html.exhibit-edit-on.exhibit-slides-view .exhibit-page.active .exhibit-slide-body { overflow: visible !important; }

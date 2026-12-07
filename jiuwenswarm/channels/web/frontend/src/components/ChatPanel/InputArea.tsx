@@ -110,6 +110,7 @@ import {
   type SkillSuggestion,
 } from './slashCommands/skillArgumentCompletion';
 import { withUploadDocumentBlock } from '../../utils/documentMessage';
+import { releaseExhibitEditsForChat } from '../../features/exhibits/exhibitPanel';
 import { planUnsentImageDiscard, type UnsentImageDraft } from './unsentImageDiscard';
 import { ExtensionPickerPanel } from './ExtensionPickerPanel';
 import { SkillPickerPanel } from './SkillPickerPanel';
@@ -3015,6 +3016,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         return;
       }
     }
+    // The user wins over the agent only until they write to it: lift the hand-edit hold of the exhibit open
+    // in this chat's pane, so the agent may save to it again.
+    releaseExhibitEditsForChat(useChatStore.getState().activeSessionId);
     const readyDrafts = attachments.filter(
       (attachment) =>
         attachment.status === 'ready' &&

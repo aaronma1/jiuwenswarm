@@ -9,9 +9,13 @@
  * - pager, channel "exhibit-pages": the page reports { current, total }; the shell sends
  *   { op: hello | prev | next | goto | key }.
  *
+ * - edit layer, channel "exhibit-edit": see exhibitEdit.ts.
+ *
  * Invariant: the exhibit_id of every data call comes from the shell, never from the message.
  * Kept free of React and network imports so it can be tested under node.
  */
+
+import { classifyEditMessage, EXHIBIT_EDIT_CHANNEL, type EditDecision } from './exhibitEdit';
 
 export const EXHIBIT_DATA_CHANNEL = 'exhibit';
 export const EXHIBIT_PAGES_CHANNEL = 'exhibit-pages';
@@ -95,7 +99,8 @@ export type FrameDecision =
   | { kind: 'thumbs'; sprite: ThumbSprite }
   | { kind: 'snapshot'; reqId: string; url?: string; error?: string }
   | { kind: 'scroll'; y: number }
-  | { kind: 'scrolled' };
+  | { kind: 'scrolled' }
+  | Exclude<EditDecision, { kind: 'ignore' }>;
 
 const IMAGE_URL = (value: unknown): value is string => typeof value === 'string' && value.startsWith('data:image/');
 const FINITE = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -202,6 +207,8 @@ function classifyKitMessage(message: Record<string, unknown>): FrameDecision {
       return FINITE(message.y) ? { kind: 'scroll', y: message.y } : { kind: 'ignore' };
     case 'exhibit-scrolled':
       return { kind: 'scrolled' };
+    case EXHIBIT_EDIT_CHANNEL:
+      return classifyEditMessage(message);
     default:
       return { kind: 'ignore' };
   }

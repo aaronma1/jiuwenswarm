@@ -45,6 +45,7 @@ generated: true
 | [jiuwenswarm/enterprise](#module-jiuwenswarm-enterprise) |
 | [jiuwenswarm/enterprise/team](#module-jiuwenswarm-enterprise-team) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
+| [jiuwenswarm/extensions/exhibit](#module-jiuwenswarm-extensions-exhibit) |
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/extensions_v2](#module-jiuwenswarm-extensions_v2) |
@@ -53,6 +54,7 @@ generated: true
 | [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
+| [jiuwenswarm/resources/exhibit](#module-jiuwenswarm-resources-exhibit) |
 | [jiuwenswarm/resources/plugins/ttse](#module-jiuwenswarm-resources-plugins-ttse) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
@@ -177,6 +179,7 @@ generated: true
 | [F_20261116_0500_office-document-reader-tools](F_20261116_0500_office-document-reader-tools.md) | F | 补齐结构化办公文档只读工具 (read_docx 与 read_spreadsheet) | zhuxiangju | 无独立 D：补齐办公文档 Word 与 Excel/CSV 结构化只读能力的工程落地。 |
 | [F_20261116_2130_safe-archive-tools](F_20261116_2130_safe-archive-tools.md) | F | 补齐安全归档与压缩包工具集 (inspect_archive 与 extract_archive) | zhuxiangju | 无独立 D：安全高效的压缩包预览与解压工具落地，严密防范路径穿越。 |
 | [F_20261116_2200_pptx-reading-tool](F_20261116_2200_pptx-reading-tool.md) | F | read_pptx PowerPoint Presentation Reading Tool | zhuxiangju | 无独立 D：Atomic tool addition for PowerPoint presentation ingestion |
+| [F_20261204_2230_exhibit-hand-editing](F_20261204_2230_exhibit-hand-editing.md) | F | Hand editing of exhibits in the viewer | aaron | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -262,6 +265,7 @@ generated: true
 | [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
 | [F_20261129_2306_host-plugin-panel-auto-open](F_20261129_2306_host-plugin-panel-auto-open.md) | F | 宿主主动打开右侧栏插件页签与实时阶段信号自动唤起 | kusanagima | 无独立 D：对话内经全链路源码走读后确认的小范围协议信封与前端宿主导航演进，沿用既有 F_03 / F_06 / F_08 架构扩展，无独立 D 文档。 |
 | [F_20261201_1200_todo-write-consumer-migration](F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
+| [F_20261204_2230_exhibit-hand-editing](F_20261204_2230_exhibit-hand-editing.md) | F | Hand editing of exhibits in the viewer | aaron | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-exhibits"></a>
 
@@ -329,6 +333,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261205_0112_html-exhibit-sqlite](F_20261205_0112_html-exhibit-sqlite.md) | F | Persist HTML exhibits in SQLite and group changes by prompt | Arshia Zakeri Rad | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
+| [F_20261204_2230_exhibit-hand-editing](F_20261204_2230_exhibit-hand-editing.md) | F | Hand editing of exhibits in the viewer | aaron | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-common-schema"></a>
 
@@ -366,6 +371,14 @@ generated: true
 | [F_20261116_2021_local-req-method](F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
 | [F_20261119_1039_app-hub](F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
 | [F_20261124_1556_app-market-ai-roles](F_20261124_1556_app-market-ai-roles.md) | F | 应用市场 AI 角色清单与接入指引 | kdgmpw | 无独立 D：依据对话中确认的 Skill 优化、角色清单及已安装应用详情范围实施，沿用现有发布和应用会话契约。 |
+
+<a id="module-jiuwenswarm-extensions-exhibit"></a>
+
+## jiuwenswarm/extensions/exhibit
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_2230_exhibit-hand-editing](F_20261204_2230_exhibit-hand-editing.md) | F | Hand editing of exhibits in the viewer | aaron | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-extensions-sdk"></a>
 
@@ -433,6 +446,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1501_app-role-session](app-role-session.md) | F | 保留基础系统提示的轻量 NPC 会话 | kdgmpw | [D-20261103-1444-app-role-session](../designs/active/D-20261103-1444-app-role-session/design.md) |
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
+
+<a id="module-jiuwenswarm-resources-exhibit"></a>
+
+## jiuwenswarm/resources/exhibit
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261204_2230_exhibit-hand-editing](F_20261204_2230_exhibit-hand-editing.md) | F | Hand editing of exhibits in the viewer | aaron | [D-20261202-0506-exhibit-native](../designs/proposals/D-20261202-0506-exhibit-native/design.md) |
 
 <a id="module-jiuwenswarm-resources-plugins-ttse"></a>
 

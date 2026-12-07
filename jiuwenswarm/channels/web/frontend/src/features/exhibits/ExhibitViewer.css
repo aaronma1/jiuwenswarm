@@ -1,6 +1,7 @@
 /* The exhibit viewer: header, page thumbnails, the page frame, Edit data. Theme variables only. */
 
 .exhibit-viewer {
+  container-type: inline-size;
   display: flex;
   width: 100%;
   height: 100%;
@@ -104,6 +105,123 @@
 .exhibit-viewer__icon[aria-expanded='true'] {
   background: var(--color-surface-hover);
   color: var(--color-text-primary);
+}
+
+.exhibit-viewer__icon:disabled {
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+
+/* Hand edits: the format toolbar under the header, while something is selected or the visit has edits. */
+/* The editing tools share the header bar: after the title, before the version picker. */
+.exhibit-viewer__bar.has-edit .exhibit-viewer__title,
+.exhibit-viewer__bar.has-edit .exhibit-viewer__title-input {
+  flex: 0 1 auto;
+  max-width: 280px;
+}
+
+.exhibit-viewer__editbar {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* A narrow viewer (the chat pane) keeps the edit buttons' icons and drops their words; the tooltips still name them. */
+@container (max-width: 1100px) {
+  .exhibit-viewer__editbtn > span {
+    display: none;
+  }
+
+  .exhibit-viewer__editbtn:not(.is-letter) {
+    width: 28px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .exhibit-viewer__asklabel {
+    display: none;
+  }
+}
+
+.exhibit-viewer__editgroup {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.exhibit-viewer__editbtn {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.exhibit-viewer__editbtn.is-letter {
+  width: 28px;
+  justify-content: center;
+  padding: 0;
+}
+
+.exhibit-viewer__editbtn:hover:not(:disabled) {
+  background: var(--color-surface-muted);
+}
+
+.exhibit-viewer__editbtn:disabled {
+  color: var(--color-text-tertiary);
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Outside the scrolling edit bar, so "Ask the agent" and the save status never scroll or get cut off. */
+.exhibit-viewer__editend {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.exhibit-viewer__sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--color-border-default);
+}
+
+.exhibit-viewer__save {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.exhibit-viewer__save.is-failed {
+  color: var(--color-feedback-danger);
+}
+
+.exhibit-viewer__hint {
+  flex: none;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--color-border-default);
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font-size: 12px;
 }
 
 .exhibit-viewer__body {

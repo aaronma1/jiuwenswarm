@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.exhibit import source
 from jiuwenswarm.common.exhibit.store import store
 from jiuwenswarm.common.exhibit.store.base import ExhibitError
 from jiuwenswarm.common.paths import get_agent_sessions_dir
@@ -31,6 +32,11 @@ MAX_TITLE_CHARS = 120
 MAX_KEY_CHARS = 200
 MAX_SUMMARY_CHARS = 160
 MAX_EDITS = 50
+MAX_UNDO_STEPS = 100
+# How long the viewer's last sign of life (an edit or a heartbeat) keeps the agent from saving to an exhibit. The
+# viewer ends the hold itself when it closes; this only covers a tab that died.
+EDIT_HOLD_SECONDS = 90
+EDIT_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")  # \Z: $ would let a trailing newline through
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 VIEWS = ("page", "slides", "document")
 _CODE_RE = re.compile(r"^#?([0-9a-f]{6})$")
@@ -115,8 +121,30 @@ def find_draft(prompt: str, exhibit_id: Any, title: Any, *, checkout: bool = Fal
 
 
 def publish_draft(prompt: str, exhibit_id: str, revision: str) -> tuple[dict, int]:
-    """Publish the prompt's checked draft by its full ID, short code or exhibit reference."""
-    return store.publish_draft(prompt, _reference_code(exhibit_id) or exhibit_id, revision)
+    """Publish the prompt's checked draft by its full ID, short code or exhibit reference.
+
+    Refused (user_editing) while the user edits the exhibit by hand; a hand-edit draft left by a visit that is over
+    becomes a version first, so publishing a draft built on the older page fails with version_conflict.
+    """
+    key = _reference_code(exhibit_id) or exhibit_id
+    with store.LOCK:
+        # Only a draft still to publish waits for the user: replaying a publication that already happened returns
+        # its version, as the store does.
+        if store.exists(key) and store.find_draft(prompt, key, None):
+            ensure_not_editing(key)
+        try:
+            return store.publish_draft(prompt, key, revision)
+        except ExhibitError as exc:
+            if exc.error_code != "version_conflict" or not store.exists(key):
+                raise
+            meta = load_meta(key)
+            if not edited_by_user(meta):
+                raise
+            raise ExhibitError(
+                "version_conflict",
+                f"Nothing was published: the user edited this exhibit by hand (version {len(meta['versions'])}) after "
+                "your draft was made, and your staged changes were discarded. Read the latest version and make your "
+                "changes again on top of it with show, then publish the new draft_id.") from None
 
 
 def new_exhibit_id(title: str) -> str:
@@ -470,6 +498,8 @@ def prepare_version(
                 raise ExhibitError("already_published", "This prompt already published the exhibit.")
             raise ExhibitError("version_conflict", "Another show created this draft. Retry using its exhibit_id.")
     if exhibit_id:
+        if not (previous and previous.new):  # a staged new exhibit isn't saved yet, so nothing can be editing it
+            ensure_not_editing(exhibit_id)
         meta = previous.meta if previous else load_meta(exhibit_id)
         if "view" not in meta:  # made before 0.4.1: open in its old format's view
             changes["view"] = view_for_kind(exhibit_kind(meta))
@@ -532,6 +562,8 @@ def commit_version(prepared: PreparedVersion, outline: dict[str, Any] | None = N
     """Save a checked page and its layout atomically, coalescing edits from the same user prompt."""
     layout = {"build": build, "outline": outline} if build is not None else None
     with store.LOCK:
+        if not prepared.new:
+            ensure_not_editing(prepared.meta["id"])  # the user may have started editing while this was checked
         return store.save_checked_version(prepared, layout)
 
 
@@ -748,3 +780,369 @@ def delete_exhibit(exhibit_id: str) -> None:
         if isinstance(pins, list) and exhibit_id in pins:
             state["pinned"] = [i for i in pins if i != exhibit_id]
             store.save_gallery(state)
+
+
+# ---------------------------------------------------------------- the user's hand edits in the viewer
+#
+# Edits from one viewer visit (edit_session) go to the exhibit's draft, not to a version: a version is never
+# replaced (store.py). The draft keeps the current page and the pages undo and redo go back to, and its heartbeat
+# holds the exhibit against the agent. It becomes one new version, marked as the user's, when the visit ends
+# (release_edit_hold: the viewer closes or the user sends a chat message), when another visit or an edit of an
+# older version needs the draft, or, for a tab that died, when the agent next shows or reads the exhibit after the
+# heartbeat ran out (settle_draft). Until then the viewer sees it as the version it will become: draft_version.
+
+
+def edited_by_user(meta: dict[str, Any], version: int | None = None) -> bool:
+    """Whether a version (the latest by default) was made by the user's hand edits in the viewer."""
+    versions = meta.get("versions") or []
+    number = version or len(versions)
+    entry = next((v for v in versions if isinstance(v, dict) and v.get("version") == number), None)
+    return bool(entry) and entry.get("author") == "user"
+
+
+def _check_edit_session(edit_session: Any) -> str:
+    if not isinstance(edit_session, str) or not EDIT_SESSION_RE.match(edit_session):
+        raise ExhibitError("invalid_input", "edit_session must be a string of 8 to 64 letters, digits, - or _.")
+    return edit_session
+
+
+def _ints(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(n, int) and not isinstance(n, bool) for n in value)
+
+
+def _load_draft(exhibit_id: str) -> dict[str, Any] | None:
+    """The exhibit's draft record, or None when there is none (or it is unreadable)."""
+    draft = store.load_exhibit_draft(exhibit_id)
+    if not (isinstance(draft, dict) and isinstance(draft.get("edit_session"), str) and _ints(draft.get("undo"))
+            and _ints(draft.get("redo")) and isinstance(draft.get("next"), int)
+            and (draft.get("page") is None or isinstance(draft.get("page"), int))):
+        return None
+    if draft["page"] is not None:
+        try:
+            store.load_draft_page(exhibit_id, draft["page"])
+        except OSError:
+            # Left by a failed call under an earlier write order: unusable, treated as no draft (settle_draft or
+            # the next edit removes it) rather than failing every read and edit of the exhibit.
+            return None
+    return draft
+
+
+def _new_draft(edit_session: str) -> dict[str, Any]:
+    stamp = now()
+    return {"edit_session": edit_session, "since": stamp, "heartbeat": stamp, "page": None, "undo": [], "redo": [],
+            "next": 1}
+
+
+def _alive(draft: dict[str, Any] | None) -> bool:
+    """Whether a draft's heartbeat is recent enough to hold the exhibit."""
+    try:
+        beat = datetime.fromisoformat(draft["heartbeat"]) if draft else None
+    except (KeyError, TypeError, ValueError):
+        return False
+    if beat is None:
+        return False
+    if beat.tzinfo is None:
+        beat = beat.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - beat).total_seconds() < EDIT_HOLD_SECONDS
+
+
+def _draft_text(exhibit_id: str, draft: dict[str, Any]) -> str:
+    try:
+        return store.load_draft_page(exhibit_id, draft["page"])
+    except OSError:
+        raise ExhibitError("version_not_found", f"The edits to {exhibit_id} can't be read.") from None
+
+
+def _commit_draft(meta: dict[str, Any], draft: dict[str, Any] | None) -> int | None:
+    """Save a draft's page as the exhibit's next version (marked as the user's) and remove the draft; the lock is
+    held. Returns the new version's number, or None when the draft changed nothing."""
+    exhibit_id = meta["id"]
+    version = None
+    if draft and draft.get("page") is not None:
+        page = _draft_text(exhibit_id, draft)
+        latest = len(meta["versions"])
+        try:
+            unchanged = latest > 0 and store.load_exhibit_html(exhibit_id, latest) == page
+        except OSError:
+            unchanged = False
+        mine = meta["versions"][-1] if latest else {}
+        if unchanged and mine.get("author") == "user" and mine.get("edit_session") == draft["edit_session"]:
+            # This draft's own version, saved by a call that failed before it updated the exhibit's record and
+            # removed the draft: finish that save.
+            if meta.get("selected_version") != latest:
+                version = latest
+                meta["selected_version"] = latest
+                meta["updated"] = now()
+                store.save_meta(meta)
+        elif not unchanged:
+            version = latest + 1
+            record = {"version": version, "created": now(), "preset": page_kind(page) or "freeform",
+                      "author": "user", "edit_session": draft["edit_session"]}
+            store.save_new_exhibit_html(exhibit_id, version, page, record)
+            meta["selected_version"] = version
+            meta["updated"] = now()
+            store.save_meta(meta)
+    store.delete_exhibit_draft(exhibit_id)
+    return version
+
+
+def settle_draft(exhibit_id: Any, force: bool = False) -> int | None:
+    """Turn the exhibit's draft into a version once its visit is over: always with force, else only when its
+    heartbeat ran out. Returns the new version's number, or None when nothing was saved.
+
+    Raises:
+        ExhibitError: The exhibit doesn't exist.
+    """
+    with store.LOCK:
+        meta = load_meta(exhibit_id)
+        draft = _load_draft(meta["id"])
+        if draft is None or (not force and _alive(draft)):
+            if draft is None:
+                store.delete_exhibit_draft(meta["id"])  # an unreadable one
+            return None
+        return _commit_draft(meta, draft)
+
+
+def edit_hold(exhibit_id: Any) -> dict[str, Any] | None:
+    """The draft holding an exhibit while the user edits it by hand, or None when nothing holds it.
+
+    A draft whose heartbeat is older than EDIT_HOLD_SECONDS (a tab that died) doesn't hold it.
+    """
+    draft = _load_draft(load_meta(exhibit_id)["id"])
+    return draft if _alive(draft) else None
+
+
+def ensure_not_editing(exhibit_id: Any) -> None:
+    """Refuse the agent's change to an exhibit the user is editing by hand right now. A draft left by a visit that
+    is over becomes a version first, so the agent's change goes on top of it.
+
+    Raises:
+        ExhibitError: user_editing, while a draft with a recent heartbeat exists; exhibit_not_found.
+    """
+    with store.LOCK:
+        settle_draft(exhibit_id)
+        if edit_hold(exhibit_id):
+            raise ExhibitError("user_editing", "The user is editing this exhibit by hand right now.")
+
+
+def draft_version(meta: dict[str, Any]) -> int | None:
+    """The number the exhibit's draft will be saved as, while it has edits; else None."""
+    draft = _load_draft(meta["id"])
+    return len(meta["versions"]) + 1 if draft and draft.get("page") is not None else None
+
+
+def viewer_html(exhibit_id: str, version: int | None) -> tuple[str, int]:
+    """exhibit_html, and the draft's page under the number it will be saved as (see draft_version).
+
+    Raises:
+        ExhibitError: The exhibit doesn't exist, or the version is out of range.
+    """
+    meta = load_meta(exhibit_id)
+    pending = draft_version(meta)
+    if pending is not None and version == pending:
+        draft = _load_draft(meta["id"])
+        if draft and draft.get("page") is not None:
+            return _draft_text(meta["id"], draft), pending
+    return exhibit_html(exhibit_id, version)
+
+
+def page_rev(exhibit_id: str, version: int) -> str:
+    """The revision of a version's page (or of the draft, under its number): the SHA-1 of its text, which the viewer
+    sends back with its edits."""
+    return source.rev_of(viewer_html(exhibit_id, version)[0])
+
+
+def edit_heartbeat(exhibit_id: Any, edit_session: Any) -> bool:
+    """Keep the hold of a visit's draft: the viewer sends this every 30 seconds while the visit has edits.
+
+    Only the visit's own draft is kept: a heartbeat never starts a draft and never touches another visit's.
+
+    Returns:
+        Whether the visit still has its draft. False once it became a version (another visit edited, the hold was
+        released, or the agent saved it after the heartbeat ran out); the viewer then stops sending heartbeats.
+
+    Raises:
+        ExhibitError: The edit session is malformed, or the exhibit doesn't exist.
+    """
+    _check_edit_session(edit_session)
+    with store.LOCK:
+        meta = load_meta(exhibit_id)
+        draft = _load_draft(meta["id"])
+        if not draft or draft["edit_session"] != edit_session:
+            return False
+        draft["heartbeat"] = now()
+        store.save_exhibit_draft(meta["id"], draft)
+        return True
+
+
+def release_edit_hold(exhibit_id: Any, edit_session: Any = None) -> None:
+    """End a visit editing an exhibit: its draft becomes a version, and the agent may save to the exhibit again.
+
+    With an edit session, only that visit's draft (or one whose heartbeat ran out) is ended: a late or stray call
+    from another tab leaves a live visit alone. Without one (the user sent a chat message), whoever's draft it is.
+    Nothing held, or an exhibit that is gone, is fine.
+
+    Raises:
+        ExhibitError: The id or the edit session is malformed.
+    """
+    if edit_session is not None:
+        _check_edit_session(edit_session)
+    try:
+        with store.LOCK:
+            if edit_session is not None:
+                draft = _load_draft(load_meta(exhibit_id)["id"])
+                if draft and draft["edit_session"] != edit_session and _alive(draft):
+                    return
+            settle_draft(exhibit_id, force=True)
+    except ExhibitError as exc:
+        if exc.error_code != "exhibit_not_found":
+            raise
+
+
+def _result(exhibit_id: str, version: int, draft: dict[str, Any] | None, changed: bool,
+            shifts: list[dict[str, int]], new_ids: list[int], reload: bool) -> dict[str, Any]:
+    return {"version": version, "rev": page_rev(exhibit_id, version), "changed": changed, "shifts": shifts,
+            "new_ids": new_ids, "reload": reload, "can_undo": bool(draft and draft["undo"]),
+            "can_redo": bool(draft and draft["redo"])}
+
+
+def _keep_page(exhibit_id: str, draft: dict[str, Any], text: str) -> int:
+    """Keep a page of the draft under its next free number.
+
+    A page the record doesn't list (left by a call that failed before it saved the record) is skipped, never
+    reused: numbers only grow.
+    """
+    for _ in range(1000):
+        number = draft["next"]
+        draft["next"] = number + 1
+        try:
+            store.save_new_draft_page(exhibit_id, number, text)
+        except FileExistsError:
+            continue
+        return number
+    raise ExhibitError("version_not_found", f"The edits to {exhibit_id} can't be kept.")
+
+
+def save_user_edit(
+    exhibit_id: Any, edit_session: Any, ops: Any, *, base_rev: Any = None, from_version: Any = None,
+) -> dict[str, Any]:
+    """Apply the user's edit operations from the viewer to the page and keep the result in the visit's draft.
+
+    The first change of a visit starts a draft from the latest version (or from from_version, an older one the user
+    opened); its later changes go to the same draft. The draft is saved as one new version when the visit ends (see
+    the section comment). Nothing is kept when the operations change nothing. Each change can be taken back with
+    edit_undo. A call holds the exhibit against the agent (see ensure_not_editing).
+
+    Args:
+        exhibit_id: The exhibit.
+        edit_session: One viewer visit's id.
+        ops: The operations (see source.apply_ops).
+        base_rev: The revision of the page the viewer shows; a different page is refused as stale.
+        from_version: The version the operations apply to: the draft's number (draft_version), or an older version
+            to build the draft from. By default the draft, else the latest version.
+
+    Returns:
+        version (the draft's number once it has changes), rev, changed, shifts, new_ids, reload (true after
+        operations that move, add or remove elements), and can_undo / can_redo for the visit.
+
+    Raises:
+        ExhibitError: invalid_input (an operation, the session or the version is wrong), stale (the page isn't the
+            one the viewer shows), too_large, or exhibit_not_found.
+    """
+    _check_edit_session(edit_session)
+    with store.LOCK:
+        meta = load_meta(exhibit_id)
+        exhibit_id = meta["id"]
+        draft = _load_draft(exhibit_id)
+        other = draft if draft and draft["edit_session"] != edit_session else None
+        latest = len(meta["versions"])
+        pending = latest + 1 if draft and draft["page"] is not None else None  # the draft (whoever's), shown as next
+        origin = (pending or latest) if from_version is None else from_version
+        if pending is not None and origin == pending:
+            stored = _draft_text(exhibit_id, draft)
+        else:
+            if type(origin) is not int or not 1 <= origin <= latest:
+                raise ExhibitError("invalid_input", f"from_version must be between 1 and {pending or latest}.")
+            try:
+                stored = store.load_exhibit_html(exhibit_id, origin)
+            except OSError:
+                raise ExhibitError("version_not_found", f"Version {origin} of {exhibit_id} can't be read.") from None
+        # Everything is checked before anything is written: a refused call, or one that changes nothing, leaves
+        # every draft as it was (and doesn't start a hold).
+        if base_rev is not None and base_rev != source.rev_of(stored):
+            raise ExhibitError("stale", "The exhibit's page is not the one being edited. Reload it.")
+        try:
+            page, shifts, new_ids = source.apply_ops(stored, ops)
+        except source.SourceError as exc:
+            raise ExhibitError("invalid_input", exc.message) from None
+        if page == stored:
+            if draft and not other:  # the visit's own draft: the call still shows the user is there
+                draft["heartbeat"] = now()
+                store.save_exhibit_draft(exhibit_id, draft)
+            return _result(exhibit_id, origin, None if other else draft, False, [], [], False)
+        if len(page.encode("utf-8")) > MAX_HTML_BYTES:
+            raise ExhibitError("too_large", f"The page would be over {MAX_HTML_BYTES // 1_000_000} MB.")
+        if other or (pending is not None and origin != pending):
+            # Another visit's draft (a valid edit here means that visit is over), or this visit going back to an
+            # older version: what the draft has so far becomes a version first.
+            _commit_draft(meta, draft)
+            meta, draft = load_meta(exhibit_id), None
+            latest = len(meta["versions"])  # no new version when the draft changed nothing
+        draft = draft or _new_draft(edit_session)
+        draft["heartbeat"] = now()
+        # Write order: the new pages first, then the record (the only write that changes what the draft is), then
+        # the pages it no longer lists. A call that fails part-way leaves the draft as it was, or saved, plus at
+        # most some pages nothing lists, which _keep_page skips; never a record that lists a missing page.
+        if draft["page"] is None and store.load_exhibit_draft(exhibit_id) is None:
+            store.delete_exhibit_draft(exhibit_id)  # pages a lost or unreadable record left behind
+        dropped = draft["redo"]  # a new change ends the way forward
+        draft["redo"] = []
+        # The page before this change is what undo goes back to: the draft's current page, or the version it starts
+        # from.
+        draft["undo"].append(draft["page"] if draft["page"] is not None else _keep_page(exhibit_id, draft, stored))
+        draft["page"] = _keep_page(exhibit_id, draft, page)
+        while len(draft["undo"]) > MAX_UNDO_STEPS:
+            dropped.append(draft["undo"].pop(0))
+        store.save_exhibit_draft(exhibit_id, draft)
+        for number in dropped:
+            store.delete_draft_page(exhibit_id, number)
+        return _result(exhibit_id, latest + 1, draft, True, shifts, new_ids, source.is_structural(ops))
+
+
+def _edit_step(exhibit_id: Any, edit_session: Any, base_rev: Any, undo: bool) -> dict[str, Any]:
+    _check_edit_session(edit_session)
+    take, give = ("undo", "redo") if undo else ("redo", "undo")
+    nothing = ExhibitError("nothing_to_undo" if undo else "nothing_to_redo",
+                           f"There is nothing to {'undo' if undo else 'redo'}.")
+    with store.LOCK:
+        meta = load_meta(exhibit_id)
+        exhibit_id = meta["id"]
+        draft = _load_draft(exhibit_id)
+        if not draft or draft["edit_session"] != edit_session or draft["page"] is None or not draft[take]:
+            raise nothing  # no edits of this visit left to step through (its draft may already be a version)
+        current = _draft_text(exhibit_id, draft)
+        if base_rev is not None and base_rev != source.rev_of(current):
+            raise ExhibitError("stale", "The exhibit's page is not the one being edited. Reload it.")
+        draft[give].append(draft["page"])
+        draft["page"] = draft[take].pop()
+        draft["heartbeat"] = now()
+        store.save_exhibit_draft(exhibit_id, draft)
+        return _result(exhibit_id, len(meta["versions"]) + 1, draft, True, [], [], True)
+
+
+def edit_undo(exhibit_id: Any, edit_session: Any, base_rev: Any = None) -> dict[str, Any]:
+    """Take back the visit's last change. Same result fields as save_user_edit (reload is true).
+
+    Raises:
+        ExhibitError: nothing_to_undo, stale, invalid_input or exhibit_not_found.
+    """
+    return _edit_step(exhibit_id, edit_session, base_rev, True)
+
+
+def edit_redo(exhibit_id: Any, edit_session: Any, base_rev: Any = None) -> dict[str, Any]:
+    """Put back the change edit_undo took back. Same result fields as save_user_edit (reload is true).
+
+    Raises:
+        ExhibitError: nothing_to_redo, stale, invalid_input or exhibit_not_found.
+    """
+    return _edit_step(exhibit_id, edit_session, base_rev, False)

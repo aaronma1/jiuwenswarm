@@ -96,3 +96,31 @@ export function openExhibitInPanel(exhibit: ExhibitResult): void {
   // An already open viewer of the same exhibit loads it again, so it shows a deletion or a new version.
   window.dispatchEvent(exhibitRefreshEvent(exhibit.exhibitId));
 }
+
+/** Release functions of the viewers open on each exhibit (one per visit that may hold an edit hold). */
+const editVisits = new Map<string, Set<() => void>>();
+
+/** Called by a viewer while it shows an exhibit; returns the unregister function. */
+export function registerExhibitEditVisit(exhibitId: string, release: () => void): () => void {
+  let visits = editVisits.get(exhibitId);
+  if (!visits) {
+    visits = new Set();
+    editVisits.set(exhibitId, visits);
+  }
+  visits.add(release);
+  return () => {
+    const current = editVisits.get(exhibitId);
+    current?.delete(release);
+    if (current && !current.size) editVisits.delete(exhibitId);
+  };
+}
+
+/**
+ * The user sent a chat message: lift the edit hold of the exhibit open in that conversation's pane, so the
+ * agent can save to it again. Its next hand edit takes the hold back.
+ */
+export function releaseExhibitEditsForChat(sessionId: string | null | undefined): void {
+  const open = getOpenExhibit(sessionId);
+  if (!open) return;
+  editVisits.get(open.exhibitId)?.forEach((release) => release());
+}

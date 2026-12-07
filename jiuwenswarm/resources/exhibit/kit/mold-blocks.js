@@ -1,4 +1,16 @@
 (() => {
+  // Hand offsets (the viewer's edit layer stores a drag as an inline `translate`) don't count while the
+  // views measure and lay out the page: a paragraph dragged far down-right overlapped the next heading's
+  // row, so its container looked side by side and every slide collapsed into one (2026-12-04).
+  const unmovedStyle = document.createElement("style");
+  unmovedStyle.setAttribute("data-exhibit-kit", "");
+  unmovedStyle.textContent = "html.exhibit-unmoved [style*=translate]{translate:none!important}";
+  (document.head || document.documentElement).appendChild(unmovedStyle);
+  window.__exhibitUnmoved = (fn) => {
+    const root = document.documentElement, had = root.classList.contains("exhibit-unmoved");
+    root.classList.add("exhibit-unmoved");
+    try { return fn(); } finally { if (!had) root.classList.remove("exhibit-unmoved"); }
+  };
   const isHeading = (el) => /^H[1-6]$/.test(el.tagName);
   const skip = (el) => /^(SCRIPT|STYLE|LINK|META|TEMPLATE|NOSCRIPT|NAV)$/.test(el.tagName) || el.hidden
     || getComputedStyle(el).display === "none" || ["fixed", "sticky"].includes(getComputedStyle(el).position);
@@ -10,7 +22,7 @@
     }
     return false;
   };
-  window.__exhibitMoldBlocks = () => {
+  window.__exhibitMoldBlocks = () => window.__exhibitUnmoved(() => {
     const blocks = [];
     const walk = (parent) => {
       for (const el of [...parent.children]) {
@@ -22,5 +34,5 @@
     };
     walk(document.body);
     return blocks;
-  };
+  });
 })();

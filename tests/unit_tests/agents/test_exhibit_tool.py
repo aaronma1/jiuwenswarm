@@ -14,9 +14,11 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities impor
 from jiuwenswarm.agents.harness.common.tools import exhibit_tool as tool_module
 from jiuwenswarm.agents.harness.common.tools.builtin_tool_registry import _extract_specs_from_file
 from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import discovery_metadata
-from jiuwenswarm.common.exhibit import check, exhibits, locate, notes, settings
+from jiuwenswarm.common.exhibit import check, exhibits, locate, notes, settings, source
 
 LEGACY_PRESETS = Path(__file__).resolve().parents[1] / "common" / "exhibit" / "fixtures" / "legacy-presets"
+DECK = ('<section class="ex-slide"><h1>Q3 review</h1><p>Where we are.</p></section>'
+        '<section class="ex-slide"><h2>Results</h2><p>First point.</p></section>')
 CHART = '<div id="c"></div><script>exhibit.chart("#c", {type: "line", x: [1], series: {A: [1]}%s})</script>'
 
 
@@ -136,6 +138,46 @@ def test_edits_change_the_latest_version(tool):
     page = exhibits.exhibit_html(first["exhibit_id"], None)[0]
     assert "<h1>Beach packing list</h1>" in page and "<li>Sunscreen</li>" in page
     assert page.count("<!doctype html>") == 1
+
+
+def _hand_edit(exhibit_id, visit="visit-0001", color="red", release=True):
+    """Make the latest version a hand edit from the viewer: the first paragraph turned red. Without release, the
+    edit stays in the visit's draft, which holds the exhibit."""
+    import re
+
+    from jiuwenswarm.common.exhibit import source
+
+    stamped = source.stamp(exhibits.exhibit_html(exhibit_id, None)[0])
+    paragraph = int(re.search(r'<p data-ex-id="(\d+)"', stamped).group(1))
+    exhibits.save_user_edit(exhibit_id, visit, [{"op": "style", "id": paragraph, "set": {"color": color}}])
+    if release:
+        exhibits.release_edit_hold(exhibit_id)
+
+
+def test_read_and_show_say_when_the_user_edited_by_hand(tool):
+    exhibit = show(tool, html="<p>Hello</p>")
+    _hand_edit(exhibit["exhibit_id"])
+    assert exhibits.edited_by_user(exhibits.load_meta(exhibit["exhibit_id"]))
+    read = call(tool, action="read", exhibit_id=exhibit["exhibit_id"])
+    assert "edited by the user by hand" in read["note"]
+    edited = call(tool, action="show", exhibit_id=exhibit["exhibit_id"], edits=[{"old": "Hello", "new": "Hi"}])
+    assert edited["success"], edited
+    text = json.dumps(edited)
+    assert "edited by the user by hand" in text and "applied on top of it" in text
+    page = exhibits.exhibit_html(exhibit["exhibit_id"], None)[0]
+    assert "Hi" in page and "color: red" in page.replace("color:red", "color: red")  # built on the hand edit
+
+
+def test_show_is_refused_while_the_user_is_editing(tool):
+    exhibit = show(tool, html="<p>Hello</p>")
+    _hand_edit(exhibit["exhibit_id"])
+    _hand_edit(exhibit["exhibit_id"], color="blue", release=False)  # the user is still editing
+    refused = call(tool, action="show", exhibit_id=exhibit["exhibit_id"], edits=[{"old": "Hello", "new": "Hi"}])
+    assert not refused["success"]
+    assert "editing this exhibit by hand" in json.dumps(refused)
+    assert len(exhibits.load_meta(exhibit["exhibit_id"])["versions"]) == 2
+    exhibits.release_edit_hold(exhibit["exhibit_id"])  # the user sent a chat message
+    assert call(tool, action="show", exhibit_id=exhibit["exhibit_id"], edits=[{"old": "Hello", "new": "Hi"}])["success"]
 
 
 def test_edits_that_miss_save_nothing_and_say_why(tool):
@@ -269,12 +311,28 @@ def test_preset_sets_the_view_a_new_exhibit_opens_in(tool):
         result = call(tool, action="preset", name=name)
         assert result["success"], result
         assert result["view"] == view and "html" not in result
-        assert "one idea per section" in result["next"]
+        assert ('<section class="ex-slide">' in result["next"]) == (view == "slides")
+        assert ("one idea per section" in result["next"]) == (view != "slides")
     call(tool, action="preset", name="slides")
-    shown = show(tool, title="Picked slides")
+    shown = show(tool, title="Picked slides", html=DECK)
     assert shown["view"] == "slides" and shown["exhibit"]["view"] == "slides"
     assert exhibits.load_meta(shown["exhibit_id"])["view"] == "slides"
     assert show(tool, title="Not picked")["view"] == "page"  # each pick is used once
+
+
+def test_a_slides_exhibit_needs_slide_sections(tool):
+    call(tool, action="preset", name="slides")
+    refused = call(tool, action="show", title="No slides", html="<h1>Deck</h1><h2>One</h2><p>a</p>")
+    assert (refused["success"], refused["error_code"]) == (False, "no_slides")
+    assert '<section class="ex-slide">' in refused["error"] and exhibits.list_exhibits() == []
+    call(tool, action="preset", name="slides")
+    deck = show(tool, title="Deck", html=DECK)
+    # A change that drops every slide is refused too; one that keeps them is saved.
+    dropped = call(tool, action="show", exhibit_id=deck["exhibit_id"], html="<h2>One</h2><p>a</p>")
+    assert dropped["error_code"] == "no_slides"
+    edited = call(tool, action="show", exhibit_id=deck["exhibit_id"],
+                  edits=[{"old": "<p>First point.</p>", "new": '<p style="translate: 40px -12px">First point.</p>'}])
+    assert edited["success"] and edited["version"] == 2, edited
 
 
 def test_a_pick_belongs_to_the_chat_that_made_it(tool):
@@ -308,7 +366,7 @@ def test_exhibits_made_from_old_presets_keep_working_and_open_in_their_view(tool
     meta = exhibits.load_meta(deck["exhibit_id"])
     meta.pop("view", None)
     exhibits.store.save_meta(meta)
-    edited = show(tool, exhibit_id=deck["exhibit_id"], html="<h1>Q3</h1><h2>One</h2><p>a</p>")
+    edited = show(tool, exhibit_id=deck["exhibit_id"], html=DECK)  # its next version is written in slide sections
     assert edited["view"] == "slides" and exhibits.load_meta(deck["exhibit_id"])["view"] == "slides"
     assert show(tool, exhibit_id=doc["exhibit_id"], html=deck_page)["success"]
     for name in ("document", "charts", "slides"):
@@ -608,6 +666,67 @@ def test_one_html_version_per_user_prompt_including_refinements_and_resume(tool,
     assert "<p>five</p>" in exhibits.exhibit_html(exhibit_id, 2)[0]
     assert "<p>six</p>" in exhibits.exhibit_html(exhibit_id, 3)[0]
     assert [v["version"] for v in exhibits.load_meta(exhibit_id)["versions"]] == [1, 2, 3]
+
+
+def test_publish_waits_for_the_users_hand_edits_and_then_needs_a_fresh_draft(tool):
+    chat = session("hand-edit-chat")
+    chat.get_state = lambda key: "first-prompt"
+    created = show(tool, session=chat, title="Held", html="<p>one</p><p>two</p>")
+    exhibit_id = created["exhibit_id"]
+    assert call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=created["draft_id"])["success"]
+    chat.get_state = lambda key: "second-prompt"
+    staged = call(tool, session=chat, action="show", exhibit_id=exhibit_id, edits=[{"old": "two", "new": "three"}])
+    assert staged["success"], staged
+    first_p = next(e.ordinal for e in source.scan(exhibits.exhibit_html(exhibit_id, 1)[0]).elements if e.tag == "p")
+    exhibits.save_user_edit(exhibit_id, "visit-12345678", [{"op": "style", "id": first_p, "set": {"color": "red"}}])
+    held = call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=staged["draft_id"])
+    assert held["error_code"] == "user_editing" and len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+    exhibits.release_edit_hold(exhibit_id)  # the user's edits become version 2
+    stale = call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=staged["draft_id"])
+    assert stale["error_code"] == "version_conflict"
+    assert [v.get("author") for v in exhibits.load_meta(exhibit_id)["versions"]] == [None, "user"]
+
+
+def test_a_publish_replay_returns_its_version_even_while_the_user_edits(tool):
+    chat = session("replay-chat")
+    chat.get_state = lambda key: "replay-prompt"
+    created = show(tool, session=chat, title="Replay", html="<p>one</p>")
+    first = call(tool, session=chat, action="publish", exhibit_id=created["exhibit_id"], draft_id=created["draft_id"])
+    _hand_edit(created["exhibit_id"], release=False)  # the user starts editing
+    again = call(tool, session=chat, action="publish", exhibit_id=created["exhibit_id"], draft_id=created["draft_id"])
+    assert again["success"] and again["version"] == first["version"] == 1
+
+
+def test_a_publish_refused_for_the_users_edits_tells_the_agent_to_wait(tool):
+    chat = session("wait-chat")
+    chat.get_state = lambda key: "wait-prompt-1"
+    created = show(tool, session=chat, title="Wait", html="<p>one</p><p>two</p>")
+    call(tool, session=chat, action="publish", exhibit_id=created["exhibit_id"], draft_id=created["draft_id"])
+    chat.get_state = lambda key: "wait-prompt-2"
+    staged = call(tool, session=chat, action="show", exhibit_id=created["exhibit_id"], edits=[{"old": "two", "new": "2"}])
+    _hand_edit(created["exhibit_id"], release=False)
+    held = call(tool, session=chat, action="publish", exhibit_id=created["exhibit_id"], draft_id=staged["draft_id"])
+    assert held["error_code"] == "user_editing" and "Tell the user" in held["error"]
+    exhibits.release_edit_hold(created["exhibit_id"])
+    stale = call(tool, session=chat, action="publish", exhibit_id=created["exhibit_id"], draft_id=staged["draft_id"])
+    assert stale["error_code"] == "version_conflict" and "edited this exhibit by hand" in stale["error"]
+
+
+def test_a_second_show_builds_on_the_users_new_version_not_the_stale_draft(tool):
+    chat = session("second-show-chat")
+    chat.get_state = lambda key: "second-prompt-1"
+    created = show(tool, session=chat, title="Second", html="<p>one</p><p>two</p><p>three</p>")
+    exhibit_id = created["exhibit_id"]
+    call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=created["draft_id"])
+    chat.get_state = lambda key: "second-prompt-2"
+    call(tool, session=chat, action="show", exhibit_id=exhibit_id, edits=[{"old": "two", "new": "2"}])
+    _hand_edit(exhibit_id)  # the user's edits become version 2
+    later = call(tool, session=chat, action="show", exhibit_id=exhibit_id, edits=[{"old": "three", "new": "3"}])
+    assert later["success"] and later["version"] == 3 and "were dropped" in later["note"]
+    done = call(tool, session=chat, action="publish", exhibit_id=exhibit_id, draft_id=later["draft_id"])
+    assert done["success"] and done["version"] == 3
+    page = exhibits.exhibit_html(exhibit_id, 3)[0]
+    assert "color: red" in page and "<p>3</p>" in page and "<p>two</p>" in page  # the user's edit kept; 2 dropped
 
 
 def test_show_requires_exhibit_storage_for_interactive_notes(tool):

@@ -14,7 +14,7 @@ Give the user a working exhibit, not a description of one. An exhibit is one int
 - The app shows each exhibit as a card in your reply, and clicking it opens the exhibit in the right-hand panel. Don't paste a link or a file path for it, and don't say it opened in a browser.
 - Only say an exhibit exists if the result has `"success": true` and an `exhibit` block. Any other result (an error, or text such as `[PERMISSION_DENIED]` or `[USER_CHOSE_CHAT]`) means nothing was shown: tell the user plainly instead of describing the exhibit as if it worked.
 
-Every exhibit has one of three formats, picked by the user when it's made: the page you wrote (freeform), slides (cut at your headings) or US Letter document pages. The format is fixed: an exhibit is never switched or converted to another one. Each format exports: the page as HTML or PNG, slides and document pages as PDF, and every chart, diagram and drawing on its own as PNG, PDF or HTML. So a request for a PDF report, a deck or a chart image can still be an exhibit. For other formats (Word, PowerPoint), make the file instead.
+Every exhibit has one of three formats, picked by the user when it's made: the page you wrote (freeform), slides (one per slide section you write) or US Letter document pages. The format is fixed: an exhibit is never switched or converted to another one. Each format exports: the page as HTML or PNG, slides and document pages as PDF, and every chart, diagram and drawing on its own as PNG, PDF or HTML. So a request for a PDF report, a deck or a chart image can still be an exhibit. For other formats (Word, PowerPoint), make the file instead.
 
 ## Workflow
 
@@ -24,9 +24,13 @@ Call `preset` as soon as you know you'll make a new exhibit: your next call afte
 
 `{"action": "preset", "chat_alternative": "A PDF report with the summary table"}`
 
-Don't ask the user yourself; WorkSwarm asks them which format the exhibit should be: **document** pages, **slides**, or one scrolling page (**freeform**). Whatever they pick, you write the same thing: one page, as described below. Their pick is the only way it is ever shown, and it can't be changed later.
+Don't ask the user yourself; WorkSwarm asks them which format the exhibit should be: **document** pages, **slides**, or one scrolling page (**freeform**). Whatever they pick, you write one page, as described below; for slides, that page is made of slide sections. Their pick is the only way it is ever shown, and it can't be changed later.
 
-For the slides and document formats, Exhibit lays your page out as slides or pages, so write it in sections under headings (`<h2>`), one idea per section: the slides view starts a slide at each heading and keeps a section's content together. A first `<h1>` (with the paragraph after it) is the title slide, a heading above the slide level gets a section slide of its own, an `<hr>` starts a new slide, and a section too long for one slide carries on to a "(continued)" slide. A document page holds about 450 words of text, less with charts or diagrams. Don't add page numbers, print buttons, page sizes, slide navigation or separate slide markup of your own; Exhibit makes the slides and pages from your sections.
+For the document format, Exhibit lays your page out as US Letter pages, so write it in sections under headings (`<h2>`), one idea per section. A document page holds about 450 words of text, less with charts or diagrams; a section too long for a page carries on to the next.
+
+For the slides format, write each slide yourself as its own `<section class="ex-slide">`, in order. Start it with its heading (`<h2>`): a first slide with an `<h1>` (and a paragraph under it) is the title slide, and a slide with only a heading is a section divider. Each section is exactly one 16:9 slide: nothing carries on to another slide, and a slide that holds too much is shrunk to fit (the outline's `shrunk_to`), so keep each slide to one idea and split crowded ones yourself. Anything outside the slide sections isn't shown, and `show` refuses a slides exhibit with no slide sections. Inside a slide, content flows from the top as on a page. To place something away from where it flows (a label beside a chart, a picture further right), give it an offset from its place, `style="translate: 40px -12px"`, as the user's drags in the viewer do; keep it inside its slide.
+
+For both, don't add page numbers, print buttons, page sizes, slide navigation, or sizes and backgrounds for the slide sections themselves; Exhibit sizes, numbers and pages them.
 
 Edits to an existing exhibit never need `preset`: send `show` with its `exhibit_id` and `edits` (see step 4). It keeps its format.
 

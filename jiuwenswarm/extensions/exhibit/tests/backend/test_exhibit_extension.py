@@ -20,7 +20,7 @@ from jiuwenswarm.extensions.exhibit.extension import ExhibitApplicationPlugin
 LIB_BASE = "https://gateway.example:8443/api/application-plugins/exhibit/assets/lib/"
 LIB_ORIGIN = "https://gateway.example:8443"
 METHODS = ("exhibit.list", "exhibit.get", "exhibit.page", "exhibit.picture", "exhibit.data", "exhibit.update",
-           "exhibit.delete", "exhibit.export")
+           "exhibit.delete", "exhibit.export", "exhibit.edit")
 
 
 class FakeChannel:
@@ -659,3 +659,135 @@ async def test_page_says_what_the_viewer_offers_and_labels_the_rail_in_its_langu
     assert plain["items"] is False
     bad = await _call(channel, "exhibit.page", {**params, "lang": 5})
     assert not bad["ok"] and bad["code"] == "invalid_params"
+
+
+# ---------------------------------------------------------------- editing in the viewer
+
+EDIT_HTML = "<!doctype html><html><head><title>T</title></head><body>\n<h2>Title</h2>\n<p>One</p>\n<p>Two</p>\n</body></html>"
+VISIT = "visit-0001"
+REV_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _edit_params(exhibit_id: str, **extra):
+    return {"exhibit_id": exhibit_id, "edit_session": VISIT, **extra}
+
+
+@pytest.mark.asyncio
+async def test_page_gives_the_rev_and_stamps_only_the_edit_copy(root, channel):
+    exhibit_id = _save("Sales", EDIT_HTML)
+    params = {"exhibit_id": exhibit_id, "view": "page", "lib_base": LIB_BASE}
+    plain = (await _call(channel, "exhibit.page", params))["payload"]
+    assert REV_RE.match(plain["rev"]) and plain["rev"] == exhibits.page_rev(exhibit_id, 1)
+    assert "data-ex-id" not in plain["html"] and 'data-exhibit-kit="edit"' not in plain["html"]
+    editing = (await _call(channel, "exhibit.page", {**params, "edit": True}))["payload"]
+    assert editing["rev"] == plain["rev"] and editing["version"] == 1
+    assert '<p data-ex-id="7" data-ex-text>Two</p>' in editing["html"]
+    assert 'data-exhibit-kit="edit"' in editing["html"]
+    assert editing["html"].index("Content-Security-Policy") < editing["html"].index('data-exhibit-kit="edit"')
+    thumb = (await _call(channel, "exhibit.page", {**params, "edit": True, "thumbnail": True}))["payload"]
+    assert "data-ex-id" not in thumb["html"] and 'data-exhibit-kit="edit"' not in thumb["html"]
+    bad = await _call(channel, "exhibit.page", {**params, "edit": "yes"})
+    assert not bad["ok"] and bad["code"] == "invalid_params"
+
+
+@pytest.mark.asyncio
+async def test_get_marks_the_versions_the_user_edited(root, channel):
+    exhibit_id = _save("Sales", EDIT_HTML)
+    exhibits.save_user_edit(exhibit_id, VISIT, [{"op": "style", "id": 6, "set": {"color": "red"}}])
+    payload = (await _call(channel, "exhibit.get", {"exhibit_id": exhibit_id}))["payload"]
+    assert [v["edited_by_user"] for v in payload["versions"]] == [False, True]
+    assert payload["versions"][1].get("draft") is True and payload["latest"] == 2  # not saved until the visit ends
+    page = (await _call(channel, "exhibit.page", {"exhibit_id": exhibit_id, "version": 2, "lib_base": LIB_BASE}))
+    assert page["ok"] and 'style="color: red"' in page["payload"]["html"] and page["payload"]["version"] == 2
+    await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="release"))
+    payload = (await _call(channel, "exhibit.get", {"exhibit_id": exhibit_id}))["payload"]
+    assert [v["edited_by_user"] for v in payload["versions"]] == [False, True] and "draft" not in payload["versions"][1]
+
+
+@pytest.mark.asyncio
+async def test_edit_applies_operations_and_replies_with_the_new_rev(root, channel):
+    exhibit_id = _save("Sales", EDIT_HTML)
+    rev = exhibits.page_rev(exhibit_id, 1)
+    reply = await _call(channel, "exhibit.edit", _edit_params(
+        exhibit_id, base_rev=rev, ops=[{"op": "style", "id": 6, "set": {"translate": "12px -4px"}}]))
+    assert reply["ok"], reply
+    done = reply["payload"]
+    assert done == {"version": 2, "rev": exhibits.page_rev(exhibit_id, 2), "changed": True, "shifts": [], "new_ids": [],
+                    "reload": False, "can_undo": True, "can_redo": False}
+    structural = (await _call(channel, "exhibit.edit", _edit_params(
+        exhibit_id, base_rev=done["rev"], from_version=2, ops=[{"op": "duplicate", "ids": [6]}])))["payload"]
+    assert structural["version"] == 2 and structural["reload"] is True and structural["new_ids"] == [7]
+    assert structural["shifts"] == [{"from": 7, "by": 1}]
+    assert exhibits.edit_hold(exhibit_id)["edit_session"] == VISIT
+
+
+@pytest.mark.asyncio
+async def test_edit_undo_redo_heartbeat_and_release(root, channel):
+    exhibit_id = _save("Sales", EDIT_HTML)
+    await _call(channel, "exhibit.edit", _edit_params(exhibit_id, ops=[{"op": "delete", "ids": [6]}]))
+    undone = await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="undo"))
+    assert undone["ok"] and undone["payload"]["reload"] is True and undone["payload"]["version"] == 2
+    assert undone["payload"]["rev"] == exhibits.page_rev(exhibit_id, 1)
+    redone = await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="redo"))
+    assert redone["ok"] and "One" not in exhibits.viewer_html(exhibit_id, 2)[0]
+    again = await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="redo"))
+    assert not again["ok"] and again["code"] == "nothing_to_redo"
+    await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="undo"))
+    await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="undo"))
+    nothing = await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="undo"))
+    assert not nothing["ok"] and nothing["code"] == "nothing_to_undo"
+    assert (await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="heartbeat")))["payload"] == {"holding": True}
+    with pytest.raises(exhibits.ExhibitError) as held:
+        exhibits.save_version(None, EDIT_HTML.replace("Two", "Deux"), exhibit_id=exhibit_id)
+    assert held.value.error_code == "user_editing"
+    assert (await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="release")))["payload"] == {}
+    assert exhibits.edit_hold(exhibit_id) is None
+    late = await _call(channel, "exhibit.edit", _edit_params(exhibit_id, action="heartbeat"))
+    assert late["payload"] == {"holding": False} and exhibits.edit_hold(exhibit_id) is None  # a late one doesn't hold
+    exhibits.save_version(None, EDIT_HTML.replace("Two", "Deux"), exhibit_id=exhibit_id)
+
+
+@pytest.mark.asyncio
+async def test_edit_reports_stale_pages_and_missing_exhibits_with_their_own_codes(root, channel):
+    exhibit_id = _save("Sales", EDIT_HTML)
+    ops = [{"op": "style", "id": 6, "set": {"color": "red"}}]
+    stale = await _call(channel, "exhibit.edit", _edit_params(exhibit_id, base_rev="0" * 40, ops=ops))
+    assert not stale["ok"] and stale["code"] == "stale"
+    missing = await _call(channel, "exhibit.edit", _edit_params("missing-abcdef", ops=ops))
+    assert not missing["ok"] and missing["code"] == "exhibit_not_found"
+    heartbeat = await _call(channel, "exhibit.edit", _edit_params("missing-abcdef", action="heartbeat"))
+    assert heartbeat["code"] == "exhibit_not_found"
+    gone = await _call(channel, "exhibit.edit", _edit_params("missing-abcdef", action="release"))
+    assert gone["ok"] and gone["payload"] == {}  # a viewer closing an exhibit that was deleted
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [
+    None, [], {}, {"exhibit_id": "nope"}, {"exhibit_id": "sales-abcdef"},
+    {"exhibit_id": "ID", "edit_session": "short", "ops": []},
+    {"exhibit_id": "ID", "edit_session": VISIT},
+    {"exhibit_id": "ID", "edit_session": VISIT, "ops": [], "action": "undo"},
+    {"exhibit_id": "ID", "edit_session": VISIT, "ops": []},
+    {"exhibit_id": "ID", "edit_session": VISIT, "ops": "x"},
+    {"exhibit_id": "ID", "edit_session": VISIT, "ops": [{"op": "nope"}]},
+    {"exhibit_id": "ID", "edit_session": VISIT, "action": "explode"},
+    {"exhibit_id": "ID", "edit_session": VISIT, "action": "undo", "base_rev": "XYZ"},
+    {"exhibit_id": "ID", "edit_session": VISIT, "action": "undo", "from_version": 0},
+    {"exhibit_id": "ID", "edit_session": VISIT, "action": "undo", "from_version": True},
+    {"exhibit_id": "ID", "edit_session": VISIT, "ops": [{"op": "style", "id": 6, "set": {"color": "red"}}],
+     "from_version": 9},
+])
+async def test_edit_refuses_malformed_requests(root, channel, params):
+    exhibit_id = _save("Sales", EDIT_HTML)
+    if isinstance(params, dict) and params.get("exhibit_id") == "ID":
+        params = {**params, "exhibit_id": exhibit_id}
+    reply = await _call(channel, "exhibit.edit", params)
+    assert not reply["ok"], reply
+    bad_id = not isinstance(params, dict) or params.get("exhibit_id") is None
+    if bad_id:
+        assert reply["code"] == "invalid_params"  # as on every method
+    else:  # the request is checked before the exhibit is looked up (a missing one is tested above)
+        assert reply["code"] == "invalid_input"
+    assert len(exhibits.load_meta(exhibit_id)["versions"]) == 1
+    assert not (root / exhibit_id / "editing.json").exists()

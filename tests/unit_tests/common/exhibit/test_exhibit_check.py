@@ -456,19 +456,28 @@ def test_page_parts_are_styled_and_the_page_css_can_win(browser):
 
 def test_show_and_read_say_what_is_on_each_slide_and_page(browser):
     words = " ".join(["plans"] * 900)
-    page = ("<h1>Report</h1><p>Short intro.</p><h2>Costs</h2><p>Spending went up.</p>"
-            '<pre class="exhibit-diagram" data-name="Approval flow">flowchart LR\n A --> B</pre>'
+    diagram = '<pre class="exhibit-diagram" data-name="Approval flow">flowchart LR\n A --> B</pre>'
+    # The Document view cuts a page at its headings; the Slides view shows the page's own <section class="ex-slide">s.
+    page = (f"<h1>Report</h1><p>Short intro.</p><h2>Costs</h2><p>Spending went up.</p>{diagram}"
             f"<h2>Detail</h2><p>{words}</p><h2>Next steps</h2><p>Hire two people.</p>")
+    deck = ('<section class="ex-slide"><h1>Report</h1><p>Short intro.</p></section>'
+            f'<section class="ex-slide"><h2>Costs</h2><p>Spending went up.</p>{diagram}</section>'
+            f'<section class="ex-slide"><h2>Detail</h2><p>{words}</p></section>'
+            '<section class="ex-slide"><h2>Next steps</h2><p>Hire two people.</p></section>')
     exhibit_id, version = _save(page, "Report")
     outline = check.outline(exhibit_id, version, "freeform")
-    slides, pages = outline["slides"], outline["pages"]
-    assert [s["title"] for s in slides][:3] == ["Report", "Costs", "Detail"]
-    assert slides[0]["kind"] == "title"
-    assert "diagram: Approval flow" in slides[1]["has"]  # the Slides view moves the drawing from its source
+    pages = outline["pages"]
+    assert "slides" not in outline  # no slide sections: nothing to show as slides
     assert len(pages) >= 2
     assert "diagram: Approval flow" in pages[0]["has"]
     assert any(p.get("continues") == "Detail" for p in pages[1:]), pages
     assert exhibits.load_outline(exhibit_id, version)["outline"] == outline
+    deck_id, deck_version = _save(deck, "Deck")
+    slides = check.outline(deck_id, deck_version, "freeform")["slides"]
+    assert [s["title"] for s in slides] == ["Report", "Costs", "Detail", "Next steps"]  # never a "(continued)" slide
+    assert slides[0]["kind"] == "title"
+    assert "diagram: Approval flow" in slides[1]["has"]
+    assert slides[2].get("shrunk_to") and not slides[3].get("shrunk_to")  # too much for one slide: shrunk to fit
 
 
 def test_the_pages_own_drawings_are_named_in_the_outline(browser):
@@ -504,7 +513,7 @@ def test_show_through_the_tool_checks_the_page_in_the_browser(browser):
     clean = run(action="show", title="Clean", html="<h1>Hello</h1><p>World</p>")
     assert clean["success"] and "note" not in clean
     assert clean["page_text"] == "Hello\nWorld"
-    assert [s["title"] for s in clean["slides"]] == ["Hello"] and clean["pages"][0]["headings"] == ["Hello"]
+    assert "slides" not in clean and clean["pages"][0]["headings"] == ["Hello"]  # no slide sections, no slides
     assert clean["exhibit"]["version"] == 1
     broken = run(action="show", title="Broken", html='<pre class="exhibit-diagram">stateDiagram-v2\n  A --> "Two words"\n  %% steps: off</pre>')
     assert "Diagram 1 couldn't be drawn. Mermaid says: Parse error" in broken["note"]
@@ -512,4 +521,4 @@ def test_show_through_the_tool_checks_the_page_in_the_browser(browser):
     assert (rule["success"], rule["error_code"]) == (False, "page_rules")
     assert [m["title"] for m in exhibits.list_exhibits()] == ["Broken", "Clean"]  # the refused page was never saved
     read = run(action="read", exhibit_id=clean["exhibit_id"])
-    assert read["slides"] == clean["slides"] and read["pages"] == clean["pages"]  # kept next to the version
+    assert read.get("slides") == clean.get("slides") and read["pages"] == clean["pages"]  # kept next to the version

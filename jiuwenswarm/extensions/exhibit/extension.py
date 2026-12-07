@@ -1,8 +1,8 @@
 """Application plugin that serves exhibits to the web viewer and adds the Exhibits page to the sidebar.
 
 The plugin answers local RPCs (exhibit.list, exhibit.get, exhibit.page, exhibit.picture, exhibit.data,
-exhibit.update, exhibit.delete and exhibit.export) and serves the page kit's libraries as plugin assets. Storage, the
-page kit, the gallery pictures, exported files and the page content security policy live in
+exhibit.update, exhibit.delete, exhibit.export and exhibit.edit) and serves the page kit's libraries as plugin
+assets. Storage, the page kit, the gallery pictures, exported files and the page content security policy live in
 `jiuwenswarm.common.exhibit`; this module checks the request and shapes the reply.
 """
 
@@ -39,6 +39,10 @@ MAX_DELETE_IDS = 100
 # memory in the Gateway and the browser.
 MAX_EXPORT_BYTES = 32 * 1024 * 1024
 _KEYED_OPS = ("get", "set", "delete")
+EDIT_ACTIONS = ("undo", "redo", "heartbeat", "release")
+# The store's error codes that exhibit.edit passes on to the viewer unchanged (it reloads on stale, and so on).
+_EDIT_CODES = ("invalid_input", "stale", "nothing_to_undo", "nothing_to_redo", "too_large")
+_REV_RE = re.compile(r"^[0-9a-f]{40}\Z")
 # A host name or IP literal with an optional port: nothing that could add a source to the page policy.
 _HOST_RE = re.compile(r"^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$")
 
@@ -140,7 +144,11 @@ def _meta_payload(meta: dict[str, Any]) -> dict[str, Any]:
         item: dict[str, Any] = {"version": entry["version"]}
         if entry.get("created"):
             item["created_at"] = entry["created"]
+        item["edited_by_user"] = entry.get("author") == "user"
         versions.append(item)
+    pending = exhibits.draft_version(meta)
+    if pending is not None:  # the user's hand edits, saved as this version when their visit ends
+        versions.append({"version": pending, "edited_by_user": True, "draft": True})
     return {
         "exhibit_id": meta["id"],
         "title": meta.get("title", ""),
@@ -246,6 +254,7 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
             ("exhibit.update", self._update),
             ("exhibit.delete", self._delete),
             ("exhibit.export", self._export),
+            ("exhibit.edit", self._edit),
         ):
             channel.register_method(method, handler(work), local_only=True)
 
@@ -345,28 +354,69 @@ class ExhibitApplicationPlugin(ApplicationPluginExtension):
         if params.get("view") is not None:
             _view(params["view"])  # checked, then ignored: the page is only ever shown in the exhibit's format
         # No version: the one the user last picked (exhibits.selected_version).
-        page, number = exhibits.exhibit_html(exhibit_id, exhibits.selected_version(meta) if version is None else version)
-        kind = _kind_for_viewer(exhibits.exhibit_kind(meta, number))
-        view = exhibits.fixed_view(meta, number)
+        # The draft of the user's hand edits is shown under the number it will be saved as (exhibits.draft_version).
+        page, number = exhibits.viewer_html(exhibit_id, exhibits.selected_version(meta) if version is None else version)
+        made_as = min(number, len(meta["versions"]))  # a draft is in the format of the version it was built from
+        kind = _kind_for_viewer(exhibits.exhibit_kind(meta, made_as))
+        view = exhibits.fixed_view(meta, made_as)
         lang = params.get("lang", "en")
         if not isinstance(lang, str) or len(lang) > 16:
             raise _invalid("lang must be a language code")
         lang = lang.split("-")[0].lower()
+        editing = _flag(params, "edit")  # thumbnails never get the edit script
         if _flag(params, "thumbnail"):
             # The gallery's live preview, when no picture can be made: a calm copy of the exhibit in its format
             # that reads a copy of the saved data and keeps nothing it writes.
             prepared = kit.picture_page(page, view, exhibit_id=exhibit_id, lib_base=params["lib_base"])
         else:
-            prepared = kit.prepare_page(page, view, lib_base=params["lib_base"], lang=lang)
+            prepared = kit.prepare_page(page, view, lib_base=params["lib_base"], lang=lang, edit=editing)
         return {
             "html": kit.insert_in_head(prepared, _page_meta_tag(origin)),
             "version": number,
+            "rev": exhibits.page_rev(exhibit_id, number),
             "kind": kind,
             "view": view,
             # The page draws its own buttons beside charts and diagrams: Edit data goes there, not in the header.
             "items": kit.has_items(page),
-            "exports": export.offered_formats(exhibits.exhibit_kind(meta, number), view),
+            "exports": export.offered_formats(exhibits.exhibit_kind(meta, made_as), view),
         }
+
+    @staticmethod
+    def _edit(params: dict[str, Any]) -> dict[str, Any]:
+        """The user's edits from the viewer: operations on a version's page, undo and redo, and the edit hold."""
+        exhibit_id = _exhibit_id(params)
+        edit_session = params.get("edit_session")
+        if not isinstance(edit_session, str) or not exhibits.EDIT_SESSION_RE.match(edit_session):
+            raise _BadRequest("invalid_input", "edit_session must be a string of 8 to 64 letters, digits, - or _")
+        base_rev = params.get("base_rev")
+        if base_rev is not None and not (isinstance(base_rev, str) and _REV_RE.match(base_rev)):
+            raise _BadRequest("invalid_input", "base_rev must be the rev the page was loaded with")
+        from_version = params.get("from_version")
+        if from_version is not None and (isinstance(from_version, bool) or not isinstance(from_version, int)
+                                         or from_version < 1):
+            raise _BadRequest("invalid_input", "from_version must be a positive integer")
+        ops, action = params.get("ops"), params.get("action")
+        if (ops is None) == (action is None):
+            raise _BadRequest("invalid_input", "give exactly one of ops and action")
+        if action is not None and action not in EDIT_ACTIONS:
+            raise _BadRequest("invalid_input", "action must be undo, redo, heartbeat or release")
+        try:
+            if ops is not None:
+                return exhibits.save_user_edit(exhibit_id, edit_session, ops, base_rev=base_rev, from_version=from_version)
+            if action == "undo":
+                return exhibits.edit_undo(exhibit_id, edit_session, base_rev)
+            if action == "redo":
+                return exhibits.edit_redo(exhibit_id, edit_session, base_rev)
+            if action == "heartbeat":
+                return {"holding": exhibits.edit_heartbeat(exhibit_id, edit_session)}
+            # Only this visit's draft: a late release from another tab leaves a live visit alone. A viewer closing
+            # an exhibit that is gone isn't an error.
+            exhibits.release_edit_hold(exhibit_id, edit_session)
+            return {}
+        except ExhibitError as exc:
+            if exc.error_code in _EDIT_CODES:
+                raise _BadRequest(exc.error_code, exc.error) from None
+            raise
 
     @staticmethod
     def _data(params: dict[str, Any]) -> dict[str, Any]:

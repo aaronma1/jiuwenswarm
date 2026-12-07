@@ -9,13 +9,14 @@ import itertools
 import json
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from jiuwenswarm.common.exhibit import exhibits, locate
 from jiuwenswarm.common.exhibit.exhibits import ExhibitError
-from jiuwenswarm.common.exhibit.store import store
+from jiuwenswarm.common.exhibit.store import store, store_local
 
 LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 
@@ -469,3 +470,372 @@ def test_the_store_lock_is_reentrant_and_a_file_lock_beside_the_exhibits(root):
 def test_session_ids_of_exhibits_without_sessions_are_empty():
     assert exhibits.sessions_of({"versions": [{"version": 1}]}) == []
     assert exhibits.sessions_of({"session_id": "a", "versions": [{"session_id": "a"}, {"session_id": "b"}, "junk"]}) == ["a", "b"]
+
+
+# ---------------------------------------------------------------- the user's edits from the viewer
+
+EDIT_PAGE = (
+    "<!doctype html><html><head><title>T</title></head><body>\n<h2>Title</h2>\n<p>One</p>\n<p>Two</p>\n"
+    "</body></html>"
+)
+VISIT = "visit-0001"
+OTHER_VISIT = "visit-0002"
+H2, P1, P2 = 5, 6, 7  # the ordinals of the elements of EDIT_PAGE
+
+
+def _edited() -> str:
+    return _save(html=EDIT_PAGE)[0]["id"]
+
+
+def _text(exhibit_id: str, version: int) -> str:
+    return exhibits.viewer_html(exhibit_id, version)[0]
+
+
+def _versions(exhibit_id: str) -> int:
+    return len(exhibits.load_meta(exhibit_id)["versions"])
+
+
+def _color(ordinal: int, color: str = "red") -> dict:
+    return {"op": "style", "id": ordinal, "set": {"color": color}}
+
+
+def _expire(root: Path, exhibit_id: str) -> None:
+    """As if the viewer's tab died: the draft's heartbeat ran out."""
+    draft = exhibits.store.load_exhibit_draft(exhibit_id)
+    old = (datetime.now(timezone.utc) - timedelta(seconds=exhibits.EDIT_HOLD_SECONDS + 5)).isoformat(timespec="seconds")
+    exhibits.store.save_exhibit_draft(exhibit_id, {**draft, "heartbeat": old})
+
+
+def _draft_pages(exhibit_id: str) -> int:
+    """How many pages the exhibit's draft keeps (the current one and those undo and redo go back to)."""
+    with store_local._database(hand_edits=True) as db:  # pylint: disable=protected-access
+        return db.execute("SELECT count(*) FROM hand_edit_pages WHERE id=?", (exhibit_id,)).fetchone()[0]
+
+
+def test_edits_go_to_a_draft_shown_as_the_next_version_until_the_visit_ends(root):
+    exhibit_id = _edited()
+    rev = exhibits.page_rev(exhibit_id, 1)
+    done = exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)], base_rev=rev)
+    assert done["version"] == 2 and done["changed"] is True and done["reload"] is False
+    assert (done["shifts"], done["new_ids"]) == ([], [])
+    assert done["rev"] == exhibits.page_rev(exhibit_id, 2) != rev
+    assert '<p style="color: red">One</p>' in _text(exhibit_id, 2)
+    meta = exhibits.load_meta(exhibit_id)
+    assert len(meta["versions"]) == 1 and exhibits.draft_version(meta) == 2  # no version yet: a draft
+    exhibits.release_edit_hold(exhibit_id)
+    meta = exhibits.load_meta(exhibit_id)
+    assert len(meta["versions"]) == 2 and exhibits.draft_version(meta) is None
+    assert '<p style="color: red">One</p>' in exhibits.exhibit_html(exhibit_id, 2)[0]
+    assert exhibits.exhibit_html(exhibit_id, 1)[0] == EDIT_PAGE
+    assert meta["versions"][1]["author"] == "user" and meta["versions"][1]["edit_session"] == VISIT
+    assert exhibits.edited_by_user(meta) and not exhibits.edited_by_user(meta, 1)
+    assert exhibits.selected_version(meta) == 2
+    assert exhibits.store.load_exhibit_draft(exhibit_id) is None and _draft_pages(exhibit_id) == 0
+
+
+def test_edit_results_say_whether_the_visit_can_undo_or_redo(root):
+    exhibit_id = _edited()
+    first = exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    assert (first["can_undo"], first["can_redo"]) == (True, False)
+    back = exhibits.edit_undo(exhibit_id, VISIT)
+    assert (back["can_undo"], back["can_redo"]) == (False, True)
+    again = exhibits.edit_redo(exhibit_id, VISIT)
+    assert (again["can_undo"], again["can_redo"]) == (True, False)
+    unchanged = exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])  # the same colour again changes nothing
+    assert unchanged["changed"] is False and unchanged["can_undo"] is True
+    other = exhibits.save_user_edit(exhibit_id, OTHER_VISIT, [_color(P2)])
+    assert (other["can_undo"], other["can_redo"]) == (True, False)
+
+
+def test_all_edits_of_a_visit_become_one_version(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    done = exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2, "blue")], base_rev=exhibits.page_rev(exhibit_id, 2))
+    assert done["version"] == 2
+    exhibits.release_edit_hold(exhibit_id)
+    assert _versions(exhibit_id) == 2
+    page = exhibits.exhibit_html(exhibit_id, 2)[0]
+    assert 'style="color: red">One' in page and 'style="color: blue">Two' in page
+
+
+def test_a_new_visit_saves_the_old_visits_draft_first(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    assert exhibits.save_user_edit(exhibit_id, OTHER_VISIT, [_color(P2)])["version"] == 3
+    assert _versions(exhibit_id) == 2 and exhibits.load_meta(exhibit_id)["versions"][1]["edit_session"] == VISIT
+    exhibits.release_edit_hold(exhibit_id)
+    _save(None, _text(exhibit_id, 3).replace("Two", "Deux"), exhibit_id=exhibit_id)
+    assert exhibits.save_user_edit(exhibit_id, OTHER_VISIT, [_color(P1, "green")])["version"] == 5
+    assert exhibits.load_meta(exhibit_id)["versions"][3].get("author") is None
+
+
+def test_editing_an_older_version_builds_the_draft_from_it(root):
+    exhibit_id = _edited()
+    _save(None, EDIT_PAGE.replace("One", "Eins"), exhibit_id=exhibit_id)
+    done = exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2)], from_version=1,
+                                   base_rev=exhibits.page_rev(exhibit_id, 1))
+    assert done["version"] == 3
+    assert "One" in _text(exhibit_id, 3) and "Eins" not in _text(exhibit_id, 3)
+    assert "Eins" in _text(exhibit_id, 2)
+    _fails("invalid_input", exhibits.save_user_edit, exhibit_id, VISIT, [_color(P2)], from_version=9)
+    _fails("invalid_input", exhibits.save_user_edit, exhibit_id, VISIT, [_color(P2)], from_version=0)
+    # Going back to an older version again keeps what the visit has so far as a version.
+    assert exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)], from_version=1)["version"] == 4
+    assert _versions(exhibit_id) == 3 and exhibits.edited_by_user(exhibits.load_meta(exhibit_id))
+
+
+def test_a_page_that_is_not_the_one_in_the_viewer_is_stale(root):
+    exhibit_id = _edited()
+    _fails("stale", exhibits.save_user_edit, exhibit_id, VISIT, [_color(P1)], base_rev="0" * 40)
+    _save(None, EDIT_PAGE.replace("One", "Eins"), exhibit_id=exhibit_id)
+    stale = exhibits.page_rev(exhibit_id, 1)
+    _fails("stale", exhibits.save_user_edit, exhibit_id, VISIT, [_color(P1)], base_rev=stale)
+    assert _versions(exhibit_id) == 2 and exhibits.draft_version(exhibits.load_meta(exhibit_id)) is None
+
+
+def test_operations_that_change_nothing_save_nothing(root):
+    exhibit_id = _edited()
+    done = exhibits.save_user_edit(exhibit_id, VISIT, [{"op": "style", "id": P1, "set": {"translate": None}}])
+    assert done["changed"] is False and done["version"] == 1
+    exhibits.release_edit_hold(exhibit_id)
+    assert _versions(exhibit_id) == 1
+
+
+def test_bad_operations_sessions_and_sizes_are_refused_and_save_nothing(root):
+    exhibit_id = _edited()
+    for ops in ([], [{"op": "explode"}], [_color(1)], [_color(99)], [{"op": "style", "id": P1, "set": {"color": "url(x)"}}]):
+        _fails("invalid_input", exhibits.save_user_edit, exhibit_id, VISIT, ops)
+    for session in (None, "", "short", "a b c d e f g h", "x" * 65, 5):
+        _fails("invalid_input", exhibits.save_user_edit, exhibit_id, session, [_color(P1)])
+    _fails("exhibit_not_found", exhibits.save_user_edit, "missing-abc123", VISIT, [_color(P1)])
+    assert exhibits.draft_version(exhibits.load_meta(exhibit_id)) is None
+    big = _save(html="<p>" + "x" * (exhibits.MAX_HTML_BYTES - 200) + "</p>")[0]["id"]
+    _fails("too_large", exhibits.save_user_edit, big, VISIT, [{"op": "duplicate", "ids": [7]}, {"op": "duplicate", "ids": [7]}])
+
+
+def test_structural_operations_ask_the_viewer_to_reload(root):
+    exhibit_id = _edited()
+    done = exhibits.save_user_edit(exhibit_id, VISIT, [{"op": "duplicate", "ids": [P1]}])
+    assert done["reload"] is True and done["new_ids"] == [P1 + 1] and done["shifts"] == [{"from": P1 + 1, "by": 1}]
+    assert _text(exhibit_id, 2).count("<p>One</p>") == 2
+
+
+def test_undo_and_redo_walk_a_visits_changes(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2)])
+    two_steps = _text(exhibit_id, 2)
+    undone = exhibits.edit_undo(exhibit_id, VISIT, exhibits.page_rev(exhibit_id, 2))
+    assert undone["reload"] is True and undone["changed"] is True and undone["version"] == 2
+    assert 'color: red">One' in _text(exhibit_id, 2) and "Two</p>" in _text(exhibit_id, 2) and "blue" not in _text(exhibit_id, 2)
+    exhibits.edit_undo(exhibit_id, VISIT)
+    assert _text(exhibit_id, 2) == EDIT_PAGE
+    _fails("nothing_to_undo", exhibits.edit_undo, exhibit_id, VISIT)
+    exhibits.edit_redo(exhibit_id, VISIT)
+    exhibits.edit_redo(exhibit_id, VISIT)
+    assert _text(exhibit_id, 2) == two_steps
+    _fails("nothing_to_redo", exhibits.edit_redo, exhibit_id, VISIT)
+    exhibits.edit_undo(exhibit_id, VISIT)
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2, "green")])  # a new change ends the way forward
+    _fails("nothing_to_redo", exhibits.edit_redo, exhibit_id, VISIT)
+    exhibits.release_edit_hold(exhibit_id)
+    assert _versions(exhibit_id) == 2
+
+
+def test_a_visit_undone_back_to_where_it_started_saves_nothing(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.edit_undo(exhibit_id, VISIT)
+    exhibits.release_edit_hold(exhibit_id)
+    assert _versions(exhibit_id) == 1
+
+
+def test_undo_is_refused_for_other_visits_stale_pages_and_visits_that_ended(root):
+    exhibit_id = _edited()
+    _fails("nothing_to_undo", exhibits.edit_undo, exhibit_id, VISIT)  # no edits yet
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    _fails("nothing_to_undo", exhibits.edit_undo, exhibit_id, OTHER_VISIT)
+    _fails("stale", exhibits.edit_undo, exhibit_id, VISIT, "0" * 40)
+    exhibits.release_edit_hold(exhibit_id)
+    _fails("nothing_to_undo", exhibits.edit_undo, exhibit_id, VISIT)
+
+
+def test_undo_history_is_capped_and_goes_with_the_draft(root, monkeypatch):
+    monkeypatch.setattr(exhibits, "MAX_UNDO_STEPS", 3)
+    exhibit_id = _edited()
+    for n in range(6):
+        exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1, f"#00000{n}")])
+    assert _draft_pages(exhibit_id) == 4  # the current page and three to go back to
+    for _ in range(3):
+        exhibits.edit_undo(exhibit_id, VISIT)
+    _fails("nothing_to_undo", exhibits.edit_undo, exhibit_id, VISIT)
+    exhibits.save_user_edit(exhibit_id, OTHER_VISIT, [_color(P2)])
+    record = exhibits.store.load_exhibit_draft(exhibit_id)
+    assert record["edit_session"] == OTHER_VISIT and _draft_pages(exhibit_id) == 2
+
+
+def test_a_draft_holds_the_exhibit_against_the_agent_until_released(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    hold = exhibits.edit_hold(exhibit_id)
+    assert hold["edit_session"] == VISIT and hold["since"] and hold["heartbeat"]
+    error = _fails("user_editing", _save, None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id=exhibit_id)
+    assert "editing" in error.error
+    assert _versions(exhibit_id) == 1
+    assert _save("Other")[1] == 1  # a new exhibit is not held
+    exhibits.release_edit_hold(exhibit_id)
+    assert _save(None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id=exhibit_id)[1] == 3  # after the user's version
+    exhibits.release_edit_hold(exhibit_id)  # nothing held is fine
+    exhibits.release_edit_hold("missing-abc123")  # nor is an exhibit that is gone
+
+
+def test_a_version_checked_while_the_user_started_editing_is_refused(root):
+    exhibit_id = _edited()
+    prepared = exhibits.prepare_version(None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id)
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    _fails("user_editing", exhibits.commit_version, prepared)
+    assert _versions(exhibit_id) == 1
+
+
+def test_a_heartbeat_keeps_the_hold_and_a_dead_tabs_edits_become_a_version(root):
+    exhibit_id = _edited()
+    assert exhibits.edit_heartbeat(exhibit_id, VISIT) is False and exhibits.edit_hold(exhibit_id) is None  # no edits yet
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    assert exhibits.edit_hold(exhibit_id)["edit_session"] == VISIT
+    since = exhibits.edit_hold(exhibit_id)["since"]
+    assert exhibits.edit_heartbeat(exhibit_id, VISIT) is True
+    assert exhibits.edit_hold(exhibit_id)["since"] == since
+    assert exhibits.edit_heartbeat(exhibit_id, OTHER_VISIT) is False  # another visit's heartbeat changes nothing
+    assert exhibits.edit_hold(exhibit_id)["edit_session"] == VISIT and _versions(exhibit_id) == 1
+    _fails("user_editing", _save, None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id=exhibit_id)
+    _expire(root, exhibit_id)
+    assert exhibits.edit_hold(exhibit_id) is None
+    assert _save(None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id=exhibit_id)[1] == 3
+    meta = exhibits.load_meta(exhibit_id)
+    assert meta["versions"][1]["author"] == "user" and "color: red" in exhibits.exhibit_html(exhibit_id, 2)[0]
+    with store_local._database(write=True, hand_edits=True) as db:  # pylint: disable=protected-access
+        db.execute("INSERT OR REPLACE INTO hand_edits VALUES (?,?)", (exhibit_id, "not json"))
+    assert exhibits.edit_hold(exhibit_id) is None
+    _fails("invalid_input", exhibits.edit_heartbeat, exhibit_id, "x")
+    _fails("exhibit_not_found", exhibits.edit_heartbeat, "missing-abc123", VISIT)
+
+
+def test_the_hold_does_not_stop_the_user_or_the_removal_of_the_exhibit(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2)])
+    exhibits.edit_undo(exhibit_id, VISIT)
+    exhibits.delete_exhibit(exhibit_id)
+    assert not (root / exhibit_id).exists()
+
+
+def _crash_once(monkeypatch, name: str) -> None:
+    """Make the next call of store.<name> raise, once, as if the process died there."""
+    real = getattr(store, name)
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(f"crash in {name}")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, name, flaky)
+
+
+def test_an_edit_that_fails_part_way_leaves_the_draft_usable(root, monkeypatch):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1, "red")])
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1, "blue")])
+    exhibits.edit_undo(exhibit_id, VISIT)
+    exhibits.edit_undo(exhibit_id, VISIT)  # two pages to redo
+    _crash_once(monkeypatch, "save_exhibit_draft")  # the new pages are written, the record isn't
+    with pytest.raises(OSError):
+        exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2, "green")])
+    assert exhibits.edit_redo(exhibit_id, VISIT)["changed"]  # the redo pages are still there
+    assert exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2, "green")])["changed"]  # the leftover page is skipped
+    exhibits.edit_undo(exhibit_id, VISIT)
+    exhibits.edit_redo(exhibit_id, VISIT)
+    exhibits.edit_undo(exhibit_id, VISIT)  # a page to redo, which the next edit drops
+    _crash_once(monkeypatch, "delete_draft_page")  # the record is saved, the page it dropped isn't removed
+    with pytest.raises(OSError):
+        exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2, "teal")])
+    assert "color: teal" in _text(exhibit_id, 2)  # that edit was kept
+    exhibits.edit_undo(exhibit_id, VISIT)
+    exhibits.release_edit_hold(exhibit_id)
+    saved = exhibits.exhibit_html(exhibit_id, 2)[0]
+    assert _versions(exhibit_id) == 2 and "color: red" in saved and "teal" not in saved  # undone back to red
+
+
+def test_saving_the_draft_as_a_version_finishes_after_a_failure(root, monkeypatch):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    _crash_once(monkeypatch, "save_meta")  # the version is written, the exhibit's record isn't
+    with pytest.raises(OSError):
+        exhibits.release_edit_hold(exhibit_id)
+    exhibits.release_edit_hold(exhibit_id)
+    meta = exhibits.load_meta(exhibit_id)
+    assert len(meta["versions"]) == 2 and exhibits.selected_version(meta) == 2
+    assert exhibits.store.load_exhibit_draft(exhibit_id) is None and _draft_pages(exhibit_id) == 0
+
+
+def test_a_draft_record_pointing_at_a_missing_page_does_not_block_the_exhibit(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.store.save_exhibit_draft(exhibit_id, {**exhibits.store.load_exhibit_draft(exhibit_id), "page": 999})
+    assert exhibits.draft_version(exhibits.load_meta(exhibit_id)) is None
+    assert exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2)])["changed"]
+    exhibits.release_edit_hold(exhibit_id)
+    assert _versions(exhibit_id) == 2 and "color: red" in exhibits.exhibit_html(exhibit_id, 2)[0]
+
+
+def test_editing_an_older_version_after_an_unchanged_draft_reports_the_right_number(root):
+    exhibit_id = _edited()
+    _save(None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id=exhibit_id)
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.edit_undo(exhibit_id, VISIT)  # the draft is back to version 2: it saves nothing
+    done = exhibits.save_user_edit(exhibit_id, VISIT, [_color(P2)], from_version=1)
+    assert done["version"] == 3 and _versions(exhibit_id) == 2
+    exhibits.release_edit_hold(exhibit_id)
+    assert _versions(exhibit_id) == 3 and "Two" in exhibits.exhibit_html(exhibit_id, 3)[0]
+
+
+def test_refused_or_stray_calls_from_another_visit_leave_a_live_draft_alone(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1, "blue")])
+    _fails("invalid_input", exhibits.save_user_edit, exhibit_id, OTHER_VISIT, [{"op": "bogus"}])
+    _fails("stale", exhibits.save_user_edit, exhibit_id, OTHER_VISIT, [_color(P2)], base_rev="0" * 40)
+    unchanged = exhibits.save_user_edit(exhibit_id, OTHER_VISIT, [_color(P1, "blue")])  # changes nothing
+    assert unchanged["changed"] is False
+    exhibits.release_edit_hold(exhibit_id, OTHER_VISIT)  # a stray release from another tab
+    assert exhibits.edit_heartbeat(exhibit_id, OTHER_VISIT) is False
+    hold = exhibits.edit_hold(exhibit_id)
+    assert hold["edit_session"] == VISIT and _versions(exhibit_id) == 1
+    assert exhibits.edit_undo(exhibit_id, VISIT)["can_undo"]  # the visit kept its history
+    exhibits.release_edit_hold(exhibit_id, VISIT)
+    assert _versions(exhibit_id) == 2 and exhibits.edit_hold(exhibit_id) is None
+
+
+def test_a_valid_edit_from_another_visit_takes_over_and_the_first_visit_learns_it(root):
+    exhibit_id = _edited()
+    exhibits.save_user_edit(exhibit_id, VISIT, [_color(P1)])
+    exhibits.save_user_edit(exhibit_id, OTHER_VISIT, [_color(P2)])
+    assert _versions(exhibit_id) == 2  # the first visit's edits became a version
+    assert exhibits.edit_hold(exhibit_id)["edit_session"] == OTHER_VISIT
+    assert exhibits.edit_heartbeat(exhibit_id, VISIT) is False  # its viewer stops heartbeating
+    exhibits.release_edit_hold(exhibit_id, OTHER_VISIT)
+    taken_over = exhibits.exhibit_html(exhibit_id, 3)[0]
+    assert '<p style="color: red">One</p>' in taken_over and '<p style="color: red">Two</p>' in taken_over
+
+
+def test_an_edit_that_changes_nothing_does_not_hold_the_exhibit(root):
+    exhibit_id = _edited()
+    assert exhibits.save_user_edit(exhibit_id, VISIT, [{"op": "style", "id": P1, "set": {"color": None}}])["changed"] is False
+    assert exhibits.edit_hold(exhibit_id) is None
+    assert _save(None, EDIT_PAGE.replace("Two", "Deux"), exhibit_id=exhibit_id)[1] == 2
+
+
+def test_an_edit_session_with_a_trailing_newline_is_refused(root):
+    exhibit_id = _edited()
+    _fails("invalid_input", exhibits.save_user_edit, exhibit_id, VISIT + "\n", [_color(P1)])

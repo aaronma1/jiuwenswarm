@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.common.exhibit import exhibits, kit, locate
+from jiuwenswarm.common.exhibit import exhibits, kit, locate, source
 
 LEGACY_PRESETS = Path(__file__).resolve().parent / "fixtures" / "legacy-presets"
 CHARTED = '<html><head></head><body><div id="c"></div><script>exhibit.chart("#c", {type: "line"})</script></body></html>'
@@ -56,7 +56,7 @@ def test_every_kit_file_is_a_script_or_style_body_and_none_is_missing():
         "lib-loader.js", "bridge.js", "standalone-bridge.js", "calm.js", "quote.js", "place.js", "chart-kit.js",
         "diagram-kit.js", "check.js", "outline.js", "slides.js", "document.js", "charts.js", "snapshot.js", "items.js",
         "mold-blocks.js", "mold-slides.js", "mold-document.js", "thumbs.js", "item-only.js",
-        "scrollbar.css", "font.css", "parts.css", "mold-slides.css", "mold-document.css",
+        "scrollbar.css", "font.css", "parts.css", "mold-slides.css", "mold-document.css", "edit.js", "edit.css",
     }
     assert names == expected
     for name in names:
@@ -78,6 +78,7 @@ def test_scripts_are_whole_blocks_with_every_placeholder_filled():
         kit.inject_bridge((LEGACY_PRESETS / "charts.html").read_text(encoding="utf-8")),
         kit.prepare_page(PLAIN, "slides"),
         kit.prepare_page(PLAIN, "document"),
+        kit.prepare_page(PLAIN, "slides", edit=True),
     ]
     for page in pages:
         for block in _script_blocks(page):
@@ -295,6 +296,46 @@ def test_the_viewer_gets_quote_snapshot_and_place_scripts_and_a_thumbnail_does_n
     assert "window.__exhibitWhere" not in thumb and "exhibit-scroll" not in thumb
 
 
+# ---------------------------------------------------------------- the edit copy
+
+
+def test_the_edit_copy_is_stamped_and_gets_the_edit_script_and_styles_first_in_the_head():
+    page = kit.prepare_page(PLAIN, "page", edit=True)
+    assert '<p data-ex-id="5" data-ex-text>Hello</p>' in page
+    head = page[page.index("<head>"):]
+    assert head.startswith("<head><style data-exhibit-kit=\"edit\">")
+    edit_js = "<script>" + (kit.KIT_DIR / "edit.js").read_text(encoding="utf-8") + "</script>"
+    assert edit_js in page
+    assert page.index(edit_js) < page.index("exhibit-print")  # before the bridge
+
+
+def test_the_edit_script_runs_before_the_slide_decks_key_handler():
+    page = kit.prepare_page(PLAIN, "slides", edit=True)
+    assert page.index('data-exhibit-kit="edit"') < page.index('data-exhibit-kit="mold"')
+    assert page.index("window.__exhibitMoldView") > page.index('data-exhibit-kit="edit"')
+    deck = kit.prepare_page(LEGACY_PRESETS.joinpath("slides.html").read_text(encoding="utf-8"), "page", edit=True)
+    assert 'data-exhibit-kit="edit"' in deck and "data-ex-id=" in deck
+
+
+def test_only_the_viewers_edit_copy_gets_stamps_and_the_edit_script():
+    for page in (kit.prepare_page(PLAIN, "page"), kit.prepare_page(PLAIN, "slides"),
+                 kit.inject_bridge(PLAIN), kit.inject_bridge(PLAIN, thumbnail=True, snapshot=True)):
+        assert "data-ex-id" not in page and 'data-exhibit-kit="edit"' not in page
+    meta, _ = exhibits.save_version("T", "<p>x</p>")
+    for flags in ({"check": True}, {"outline": True}):
+        page = kit.prepare_page(PLAIN, "page", edit=True, exhibit_id=meta["id"], **flags)
+        assert "data-ex-id" not in page and 'data-exhibit-kit="edit"' not in page
+
+
+def test_stamping_does_not_change_what_the_kit_decides_about_a_page():
+    for page in (CHARTED, DIAGRAM, PLAIN, "<p>x</p><pre>code</pre>"):
+        plain = kit.prepare_page(page, "page")
+        edited = kit.prepare_page(page, "page", edit=True)
+        assert kit.has_items(page) == kit.has_items(source.stamp(page))
+        for marker in ("exhibit.chart", "exhibit-diagram", "__exhibitItems", "window.__exhibitLoad"):
+            assert (marker in plain) == (marker in edited), marker
+
+
 # ---------------------------------------------------------------- views
 
 
@@ -310,7 +351,9 @@ def test_scripts_go_after_the_head_tag_not_into_comments_or_header_tags():
 
 def test_molds_lay_a_freeform_page_out_as_slides_or_document_pages():
     slides, document = kit.mold_scripts("slides"), kit.mold_scripts("document")
-    assert "const MIN_FIT = 0.6;" in slides and "const PICTURE_GIVE = 0.15;" in slides
+    assert "const MIN_SHRINK = 0.25;" in slides and 'querySelectorAll("section.ex-slide")' in slides  # the page's own slides
+    # Not ".slide": slides.js (the old preset decks' navigation) styles and counts every .slide on load.
+    assert "(continued)" not in slides  # a slide never carries on to another
     assert '<style data-exhibit-kit="mold">' in slides and '<style data-exhibit-kit="mold">' in document
     assert "MT = 96, MS = 96, MB = 96" in document  # the document paginator
     assert "orphans: 2; widows: 2;" in document
@@ -351,7 +394,8 @@ def test_the_shared_modules_do_not_import_openjiuwen(tmp_path):
     script = (
         f"import sys; sys.path.insert(0, {str(root)!r}); "
         "import jiuwenswarm.common.exhibit.settings, jiuwenswarm.common.exhibit.store, jiuwenswarm.common.exhibit.kit, "
-        "jiuwenswarm.common.exhibit.check, jiuwenswarm.common.exhibit.notes, jiuwenswarm.common.exhibit.locate; "
+        "jiuwenswarm.common.exhibit.check, jiuwenswarm.common.exhibit.notes, jiuwenswarm.common.exhibit.locate, "
+        "jiuwenswarm.common.exhibit.source; "
         "assert not [m for m in sys.modules if m.split('.')[0] == 'openjiuwen'], 'openjiuwen was imported'; print('OK')"
     )
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False,

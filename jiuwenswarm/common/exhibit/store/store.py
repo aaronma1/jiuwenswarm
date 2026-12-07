@@ -35,6 +35,9 @@ FUNCTIONS = (
     "load_exhibit_thumbnail", "update_exhibit_thumbnail",
     # gallery state (gallery.json)
     "load_gallery", "save_gallery",
+    # the user's hand edits in the viewer, before they become a version
+    "load_exhibit_draft", "save_exhibit_draft", "delete_exhibit_draft",
+    "load_draft_page", "save_new_draft_page", "delete_draft_page",
 )
 
 

@@ -741,6 +741,7 @@
       let need = 0;
       try { need = heightFor(spec, el); } catch (e) {}
       el.style.height = (spec.height ? Math.max(spec.height, need) : need || 360) + "px";
+      (window.__exhibitAutoHeight || (window.__exhibitAutoHeight = new WeakSet())).add(el);  // not a height given by hand (mold-slides.js)
     }
     const original = { ...spec };
     const ref = String(spec.id || el.id || "chart-" + index);

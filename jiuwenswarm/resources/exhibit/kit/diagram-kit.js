@@ -676,6 +676,10 @@
       box.setAttribute("aria-label", pre.dataset.name || pre.getAttribute("title") || "Diagram " + (i + 1));
       wrap.appendChild(box);
       pre.after(wrap);
+      // A size or offset given to the diagram by hand (the viewer's edit layer writes it on the <pre>, the
+      // stored element) shows on the drawing.
+      for (const p of ["width", "height", "translate"]) { const v = pre.style.getPropertyValue(p); if (v) wrap.style.setProperty(p, v); }
+      if (pre.style.height) wrap.dataset.sized = "";
       pre.exhibitWrap = wrap;  // the Slides view moves the drawing onto a slide and leaves the hidden source behind
       const source = sourceOf(pre);
       const d = { pre, wrap, box, source, extras: extrasOf(source), listeners: {}, step: 0 };
@@ -768,6 +772,7 @@
       buildZoom(d);
       buildSteps(d);
       if (d.fitArgs) window.__exhibitDiagramLayout.fit(d.wrap, ...d.fitArgs);  // a view's size survives a redraw (light/dark)
+      else if (d.wrap.style.height) window.__exhibitDiagramLayout.refit(d.wrap);
       // A diagram that isn't on screen yet (a later slide) can't be measured: finish when it shows.
       if (!modelOf(d) && window.IntersectionObserver) {
         const watch = new IntersectionObserver((entries) => {
@@ -890,6 +895,23 @@
       d.source = other.source;
       await render(await mermaidReady, d);
       return true;
+    },
+    // A wrap given a height by hand: the drawing fits the room it leaves (an explicit width alone just
+    // narrows the column the drawing fits). Called again by the edit layer while the user resizes it.
+    refit(wrap) {
+      const d = byWrap(wrap), svg = d && d.box.querySelector("svg");
+      if (!svg) return false;
+      if (!wrap.style.height) {
+        if (!d.fitArgs) return false;
+        d.fitArgs = null;
+        for (const p of ["width", "height", "max-width"]) svg.style.removeProperty(p);
+        buildZoom(d);
+        return true;
+      }
+      wrap.style.overflow = "hidden";
+      const others = [...wrap.children].filter((k) => k !== d.box && getComputedStyle(k).position !== "absolute")
+        .reduce((sum, k) => sum + k.offsetHeight, 0);
+      return this.fit(wrap, d.box.clientWidth, Math.max(16, wrap.clientHeight - others - 2), { grow: true, force: true });
     },
     // The label size (px) fit() would give the diagram in this box, as drawn now.
     textAt(wrap, width, height, opts = {}) {

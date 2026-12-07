@@ -13,6 +13,9 @@ one names the request it maps to:
           page.html                  GET
           meta.json                  GET
           outline.json               GET
+        draft/                       DELETE
+          draft.json                 GET, PUT
+          {n}.html                   GET, CREATE, DELETE
     gallery.json                     GET, PUT
 
 CREATE writes only if nothing is there yet: the server refuses an id or version number that exists. The server has
@@ -143,6 +146,39 @@ def load_exhibit_thumbnail(exhibit_id: str, dark: bool) -> dict[str, Any] | None
 def update_exhibit_thumbnail(exhibit_id: str, version: int, dark: bool, build: str, png: bytes) -> None:
     """Keep a new picture in place of the older one. PUT exhibits/{id}/thumbnail-light.png or thumbnail-dark.png."""
     _todo("update_exhibit_thumbnail")
+
+
+# ---------------------------------------------------------------- the user's draft (hand edits in the viewer)
+
+
+def load_exhibit_draft(exhibit_id: str) -> dict[str, Any] | None:
+    """The draft's record, None if there's none. GET exhibits/{id}/draft/draft.json."""
+    _todo("load_exhibit_draft")
+
+
+def save_exhibit_draft(exhibit_id: str, record: dict[str, Any]) -> None:
+    """PUT exhibits/{id}/draft/draft.json."""
+    _todo("save_exhibit_draft")
+
+
+def delete_exhibit_draft(exhibit_id: str) -> None:
+    """Remove the draft and its pages. DELETE exhibits/{id}/draft/ (nothing there is fine)."""
+    _todo("delete_exhibit_draft")
+
+
+def load_draft_page(exhibit_id: str, number: int) -> str:
+    """A page of the draft. GET exhibits/{id}/draft/{n}.html. OSError if there's none."""
+    _todo("load_draft_page")
+
+
+def save_new_draft_page(exhibit_id: str, number: int, page: str) -> None:
+    """Keep a page of the draft. CREATE exhibits/{id}/draft/{n}.html. FileExistsError if it exists."""
+    _todo("save_new_draft_page")
+
+
+def delete_draft_page(exhibit_id: str, number: int) -> None:
+    """DELETE exhibits/{id}/draft/{n}.html (nothing there is fine)."""
+    _todo("delete_draft_page")
 
 
 # ---------------------------------------------------------------- gallery state (gallery.json)

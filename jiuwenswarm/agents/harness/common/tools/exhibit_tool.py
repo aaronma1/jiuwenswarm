@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import copy_context
 from typing import Any
 
@@ -39,9 +42,18 @@ _PRESET_ALIASES = {"none": "freeform", "no preset": "freeform", "free-form": "fr
                    "page": "freeform", "doc": "document", "deck": "slides", "chart": "freeform", "charts": "freeform",
                    "graphs": "freeform", "charts & graphs": "freeform", "charts and graphs": "freeform"}
 _VIEW_OPENS = {"page": "as one scrolling page", "slides": "as slides", "document": "as document pages"}
-_FREEFORM_NEXT = (
+# How to write the page, by format: the first sentences of the preset answer's "next".
+_WRITE_PAGE = (
     "Write the page yourself, following the exhibit instructions, then call show with it. Write it in sections under "
-    "headings, one idea per section: the Slides and Document formats cut it into slides or pages at the headings. "
+    "headings, one idea per section: the Document format cuts it into pages at the headings. "
+)
+_WRITE_SLIDES = (
+    "Write the page yourself, following the exhibit instructions, then call show with it. Write each slide as its own "
+    "<section class=\"ex-slide\">, in order, starting with its heading (a first slide with an <h1> is the title slide). "
+    "Each section is exactly one 16:9 slide: nothing carries on to another slide, so keep each to what fits. "
+)
+_SLIDE_RE = re.compile(r"""<section\b[^>]*\bclass\s*=\s*["'](?:[^"']*\s)?ex-slide(?:\s[^"']*)?["']""", re.IGNORECASE)
+_FREEFORM_NEXT = (
     "For charts, call exhibit.chart(element, spec), picking the type from the reader's question (the table under "
     "Charts: line, bar, dot, histogram, boxplot, heatmap, calendar, waterfall, pie, treemap, sunburst, funnel, "
     "sankey, radar, scatter, candlestick), e.g. "
@@ -63,6 +75,34 @@ _FREEFORM_NEXT = (
 # The format the user picked for the next new exhibit, per chat session (set by preset, used by the next show).
 _FIRST_VIEW: dict[str, tuple[float, str]] = {}
 _FIRST_VIEW_TTL = 3600
+
+
+USER_EDITING_TEXT = (
+    "Nothing was saved: the user is editing this exhibit by hand right now, and their edits win. Tell the user "
+    "briefly that you will wait, then stop. Don't call show again for this exhibit in a loop. When the user sends their "
+    "next message the hold ends: read the exhibit then (their edits are a new version) and apply your change on top "
+    "of that version."
+)
+
+
+def _user_edit_note(meta: dict[str, Any]) -> str | None:
+    """One line telling the agent that the latest version came from the user's hand edits, else None."""
+    if not exhibits.edited_by_user(meta):
+        return None
+    number = len(meta["versions"])
+    return (f"Version {number} was edited by the user by hand, not by you: it may differ from the page you last "
+            "wrote. Read it before you change the exhibit, and build on it, not on your earlier page.")
+
+
+@contextmanager
+def _user_editing_text() -> Iterator[None]:
+    """Tell the agent what to do when the user is editing the exhibit (exhibits.ensure_not_editing)."""
+    try:
+        yield
+    except ExhibitError as exc:
+        if exc.error_code == "user_editing":
+            raise ExhibitError("user_editing", USER_EDITING_TEXT) from None
+        raise
 
 
 def _version_input(inputs: dict[str, Any]) -> int | None:
@@ -96,8 +136,24 @@ def _show(inputs: dict[str, Any], session_id: str | None, prompt: str | None = N
     if prompt and (inputs.get("exhibit_id") or inputs.get("title") or edits):
         draft = exhibits.find_draft(prompt, inputs.get("exhibit_id"), inputs.get("title"), checkout=True)
     previous = exhibits.PreparedVersion(**draft["prepared"]) if draft else None
+    dropped_note = None
     if previous:
         inputs = {**inputs, "exhibit_id": previous.meta["id"]}
+    if previous and not previous.new:
+        # The user's hand edits may have become a version since this prompt's earlier show (a visit that ended, or
+        # a tab that died, saved now). A staged page built on an older page would hide them: build on the latest.
+        with _user_editing_text():
+            exhibits.ensure_not_editing(previous.meta["id"])
+        current, number = exhibits.exhibit_html(previous.meta["id"], None)
+        if number != previous.version - 1 or current != previous.base_page:
+            previous = None
+            dropped_note = (
+                f"Version {number} changed after your earlier show in this turn"
+                + (" (the user edited it by hand)" if exhibits.edited_by_user(exhibits.load_meta(inputs["exhibit_id"]))
+                   else "")
+                + f". Your earlier staged changes were built on the older page, so they were dropped and this call "
+                f"was applied to version {number}. Send the earlier changes again if they are still needed, then "
+                "publish the new draft_id.")
     if edits not in (None, [], "") and not inputs.get("exhibit_id"):
         # Edits with no exhibit_id are for the exhibit this chat last made or changed (told to add the id, a model
         # re-sent the id without its edits 12 times).
@@ -138,15 +194,23 @@ def _show(inputs: dict[str, Any], session_id: str | None, prompt: str | None = N
     # Nothing is written until the page passes the check (the plugin's storage change, 2026-12-02): the version is
     # prepared, checked and laid out in a headless browser from memory, and only then saved. A page that breaks the
     # page rules leaves nothing behind, and show fails with what to change.
-    prepared = exhibits.prepare_version(
-        inputs.get("title"), page, inputs.get("exhibit_id"), inputs.get("summary"), session_id, first_view,
-        prompt=prompt, edit_base=edit_base, previous=previous,
-    )
+    with _user_editing_text():
+        prepared = exhibits.prepare_version(
+            inputs.get("title"), page, inputs.get("exhibit_id"), inputs.get("summary"), session_id, first_view,
+            prompt=prompt, edit_base=edit_base, previous=previous,
+        )
     if notes.uses_browser_storage(prepared.page):
         raise ExhibitError("unsupported_storage", "The sandbox cannot persist localStorage or sessionStorage. "
                            "Load the saved field with await window.exhibit.get(key) and save it with "
                            "await window.exhibit.set(key, value) before displaying success. Then retry show.")
     kind = prepared.kind
+    if kind == "freeform" and exhibits.fixed_view(prepared.meta) == "slides" and not _SLIDE_RE.search(prepared.page):
+        raise ExhibitError(
+            "no_slides",
+            "Nothing was saved: this exhibit is in the Slides format, and the page has no slides. Write each slide as "
+            "its own <section class=\"ex-slide\"> (its heading first), in order; content outside them isn't shown.")
+    # Read after prepare_version, which saves the edits of a visit that is over as a version first.
+    user_edit_note = _user_edit_note(exhibits.load_meta(prepared.meta["id"])) if existing and not prepared.new else None
     checking = settings.exhibit_render_check_enabled()
     with ThreadPoolExecutor(max_workers=2) as pool:
         laying_out = pool.submit(copy_context().run, check.lay_out, prepared.meta["id"], prepared.page, kind)
@@ -172,7 +236,8 @@ def _show(inputs: dict[str, Any], session_id: str | None, prompt: str | None = N
         revision = exhibits.store.stage_version(prepared, layout, draft["revision"] if draft else None)
         meta, version = prepared.meta, prepared.version
     else:
-        meta, version = exhibits.commit_version(prepared, outline, kit.page_version() if laid_out else None)
+        with _user_editing_text():
+            meta, version = exhibits.commit_version(prepared, outline, kit.page_version() if laid_out else None)
     if not existing:
         _FIRST_VIEW.pop(session_id or "", None)  # used: the next new exhibit gets its own pick
     block_view = _block_view(meta, kind)
@@ -185,7 +250,10 @@ def _show(inputs: dict[str, Any], session_id: str | None, prompt: str | None = N
     }
     if outline:
         result.update(outline)
-    found_notes = []
+    found_notes = [dropped_note] if dropped_note else []
+    if user_edit_note:
+        found_notes.append(user_edit_note + (" Your edits were applied on top of it." if edits not in (None, [], "")
+                                             else " This page replaced it: check that their changes are still in it."))
     if report is not None:
         result["page_text"] = notes.page_text(report)
         for note in (notes.lost_text_note(keys, report), notes.check_note(report), notes.layout_note(report, kind)):
@@ -224,6 +292,7 @@ def _list() -> dict[str, Any]:
 
 def _read(inputs: dict[str, Any]) -> dict[str, Any]:
     exhibit_id = inputs.get("exhibit_id")
+    exhibits.settle_draft(exhibit_id)  # hand edits of a visit that is over become a version the agent can read
     meta = exhibits.load_meta(exhibit_id)
     result: dict[str, Any] = {
         "exhibit_id": exhibit_id,
@@ -239,6 +308,9 @@ def _read(inputs: dict[str, Any]) -> dict[str, Any]:
     outline = check.outline(meta["id"], chosen, kind, kept_any=True)
     if outline:
         result.update(outline)
+    note = _user_edit_note(meta)
+    if note:
+        result["note"] = note
     if inputs.get("include_html"):
         result["version"] = chosen
         result["html"] = page[:_MAX_READ_CHARS]
@@ -307,7 +379,8 @@ def _preset(name: Any, session_id: str | None = None) -> dict[str, Any]:
     _FIRST_VIEW[session_id or ""] = (time.monotonic(), view)
     return {"preset": key, "view": view,
             "next": f"The exhibit will be shown {_VIEW_OPENS[view]}. This is its format for good: it can't be "
-                    "switched or converted later. " + _FREEFORM_NEXT}
+                    "switched or converted later. "
+                    + (_WRITE_SLIDES if view == "slides" else _WRITE_PAGE) + _FREEFORM_NEXT}
 
 
 def _run(inputs: dict[str, Any], session_id: str | None = None, prompt: str | None = None) -> dict[str, Any]:
@@ -323,7 +396,8 @@ def _run(inputs: dict[str, Any], session_id: str | None = None, prompt: str | No
         revision = inputs.get("draft_id")
         if not prompt or not isinstance(key, str) or not isinstance(revision, str) or not revision:
             raise ExhibitError("invalid_input", "Publish requires the exhibit_id and draft_id from this prompt's show.")
-        meta, number = exhibits.publish_draft(prompt, key, revision)
+        with _user_editing_text():
+            meta, number = exhibits.publish_draft(prompt, key, revision)
         warnings = meta["versions"][number - 1].get("notes")
         return {"exhibit_id": meta["id"], "title": meta["title"], "reference": exhibits.reference(meta),
                 "version": number, "exhibit": _exhibit_block(meta, number, exhibits.exhibit_kind(meta, number), warnings)}

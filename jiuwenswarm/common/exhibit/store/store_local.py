@@ -39,12 +39,24 @@ _DRAFTS = """CREATE TABLE IF NOT EXISTS drafts (
     PRIMARY KEY(prompt,id), UNIQUE(prompt,creation_title))"""
 
 
+# The user's hand edits in the viewer that aren't a version yet (exhibits.py, "the user's hand edits"): per exhibit, the
+# draft's record (the visit, its heartbeat, which page is current and which undo and redo go back to) and its pages.
+# Not the agent's per-prompt drafts above. Removed with the exhibit.
+_HAND_EDITS = (
+    """CREATE TABLE IF NOT EXISTS hand_edits (
+        id TEXT PRIMARY KEY REFERENCES exhibits(id) ON DELETE CASCADE, record TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS hand_edit_pages (
+        id TEXT NOT NULL REFERENCES exhibits(id) ON DELETE CASCADE, number INTEGER NOT NULL, page TEXT NOT NULL,
+        PRIMARY KEY(id, number))""",
+)
+
+
 def _metadata(meta: dict[str, Any]) -> str:
     return json.dumps({k: v for k, v in meta.items() if k != "versions"})
 
 
 @contextmanager
-def _database(*, write: bool = False, drafts: bool = False) -> Iterator[sqlite3.Connection]:
+def _database(*, write: bool = False, drafts: bool = False, hand_edits: bool = False) -> Iterator[sqlite3.Connection]:
     root = locate.exhibits_root()
     root.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(root / "exhibits.sqlite3", timeout=30)) as db:
@@ -67,6 +79,9 @@ def _database(*, write: bool = False, drafts: bool = False) -> Iterator[sqlite3.
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             if drafts:
                 db.execute(_DRAFTS)
+            if hand_edits:
+                for statement in _HAND_EDITS:
+                    db.execute(statement)
             yield db
 
 
@@ -367,6 +382,70 @@ def update_exhibit_thumbnail(exhibit_id: str, version: int, dark: bool, build: s
             raise _missing(exhibit_id)
         db.execute("INSERT OR REPLACE INTO pictures VALUES (?,?,?,?,?,?)",
                    (exhibit_id, dark, version, build, png, time.time()))
+
+
+# ---------------------------------------------------------------- the user's draft (hand edits in the viewer)
+#
+# The tables are created by the first write. Reads don't create them: creating takes the write lock, which a read
+# would then wait up to 30 s for behind any writer.
+
+
+def _hand_edit_tables(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hand_edit_pages'").fetchone() is not None
+
+
+def load_exhibit_draft(exhibit_id: str) -> dict[str, Any] | None:
+    """The draft's record as saved, or None if there's none or it can't be read."""
+    with _database() as db:
+        row = db.execute("SELECT record FROM hand_edits WHERE id=?", (exhibit_id,)).fetchone() if _hand_edit_tables(db) else None
+    try:
+        record = json.loads(row[0]) if row else None
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def save_exhibit_draft(exhibit_id: str, record: dict[str, Any]) -> None:
+    _check_id(exhibit_id)
+    with _database(write=True, hand_edits=True) as db:
+        try:
+            db.execute("INSERT OR REPLACE INTO hand_edits VALUES (?,?)", (exhibit_id, json.dumps(record)))
+        except sqlite3.IntegrityError as exc:
+            raise _missing(exhibit_id) from exc
+
+
+def delete_exhibit_draft(exhibit_id: str) -> None:
+    """Remove the draft and its pages. Nothing there is fine."""
+    with _database(write=True, hand_edits=True) as db:
+        db.execute("DELETE FROM hand_edits WHERE id=?", (exhibit_id,))
+        db.execute("DELETE FROM hand_edit_pages WHERE id=?", (exhibit_id,))
+
+
+def load_draft_page(exhibit_id: str, number: int) -> str:
+    """A page of the draft. Raises OSError (FileNotFoundError) if there's none."""
+    with _database() as db:
+        row = (db.execute("SELECT page FROM hand_edit_pages WHERE id=? AND number=?", (exhibit_id, number)).fetchone()
+               if _hand_edit_tables(db) else None)
+    if not row:
+        raise FileNotFoundError(f"{exhibit_id} draft page {number}")
+    return row[0]
+
+
+def save_new_draft_page(exhibit_id: str, number: int, page: str) -> None:
+    """Keep a page of the draft. Refused (FileExistsError) if that page exists: a draft page is never replaced."""
+    _check_id(exhibit_id)
+    with _database(write=True, hand_edits=True) as db:
+        try:
+            db.execute("INSERT INTO hand_edit_pages VALUES (?,?,?)", (exhibit_id, number, page))
+        except sqlite3.IntegrityError as exc:
+            if not db.execute("SELECT 1 FROM exhibits WHERE id=?", (exhibit_id,)).fetchone():
+                raise _missing(exhibit_id) from exc
+            raise FileExistsError(f"{exhibit_id} draft page {number}") from exc
+
+
+def delete_draft_page(exhibit_id: str, number: int) -> None:
+    with _database(write=True, hand_edits=True) as db:
+        db.execute("DELETE FROM hand_edit_pages WHERE id=? AND number=?", (exhibit_id, number))
 
 
 def load_gallery() -> dict[str, Any]:

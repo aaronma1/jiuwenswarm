@@ -1,6 +1,5 @@
 (() => {
-  const MIN_FIT = 0.6;  // our slides preset's smallest text
-  const PICTURE_GIVE = 0.15;  // how much of its size a slide's picture gives up to keep the text around it
+  const MIN_SHRINK = 0.25;  // a slide that holds too much is shrunk this far at most
   const isHeading = (el) => /^H[1-6]$/.test(el.tagName);
   const level = (h) => Number(h.tagName[1]);
   const ready = () => new Promise((resolve) => {
@@ -22,50 +21,35 @@
     if (accent) document.documentElement.style.setProperty("--exhibit-slide-accent", accent);
     const muted = root.getPropertyValue("--muted").trim();
     if (muted) document.documentElement.style.setProperty("--exhibit-slide-muted", muted);
-    const blocks = window.__exhibitMoldBlocks();
-    if (!blocks.length) return;
+    // The slides the page wrote: each <section class="ex-slide"> (not one inside another) is a slide, in order. A
+    // heading that starts it is the slide's title: an <h1> makes a title slide, a heading with nothing after it a
+    // section slide. The section itself becomes the slide's body, so the edit layer still finds it (Add slide goes
+    // after it, Delete slide removes it). What the page has outside its slides isn't shown.
+    const written = [...document.querySelectorAll("section.ex-slide")].filter((s) => !s.parentElement.closest("section.ex-slide"));
+    if (!written.length) return;
     // Each block keeps (at most) the width it had on the page, so nothing reflows into a shape the page
     // wasn't made for (a drawing sized from its box outgrowing a fixed-height frame).
-    for (const b of blocks) {
-      const w = b.getBoundingClientRect().width;
-      if (w > 0 && !/^H[1-6]$/.test(b.tagName)) b.style.setProperty("max-width", Math.ceil(w) + "px");
+    for (const s of written) {
+      for (const b of s.children) {
+        const w = b.getBoundingClientRect().width;
+        if (w > 0 && !isHeading(b)) b.style.setProperty("max-width", Math.ceil(w) + "px");
+      }
     }
-    // Pandoc's title block: the page's first <h1> when it comes first, and a paragraph right after it as
-    // the subtitle. Anything else before the first slide heading goes on a slide of its own.
-    let start = 0, titleHeading = null, subtitle = null;
-    if (isHeading(blocks[0]) && level(blocks[0]) === 1) {
-      titleHeading = blocks[0]; start = 1;
-      if (blocks[1] && blocks[1].tagName === "P") { subtitle = blocks[1]; start = 2; }
-    }
-    const rest = blocks.slice(start);
-    // Pandoc's slide level.
-    let slideLevel = 7;
-    rest.forEach((b, i) => { if (isHeading(b) && rest[i + 1] && !isHeading(rest[i + 1]) && rest[i + 1].tagName !== "HR") slideLevel = Math.min(slideLevel, level(b)); });
     const deck = make("div", "exhibit-deck");
     const slides = [];
-    const newSlide = (kind, heading) => {
-      const page = make("div", "exhibit-page"), slide = make("section", "exhibit-slide " + kind), body = make("div", "exhibit-slide-body");
+    for (const body of written) {
+      const first = body.firstElementChild;
+      const heading = first && isHeading(first) ? first : null;
+      const empty = [...body.children].every((c) => c === heading);
+      const kind = heading && level(heading) === 1 ? "title" : heading && empty ? "section" : "plain";
+      const page = make("div", "exhibit-page"), slide = make("section", "exhibit-slide " + kind);
+      body.classList.add("exhibit-slide-body");
       if (heading) { heading.classList.add("exhibit-slide-title"); slide.append(heading); }
       slide.append(body); page.append(slide); deck.append(page);
-      const s = { page, slide, body, kind, title: heading ? heading.textContent.trim() : "" };
-      slides.push(s);
-      return s;
-    };
-    let current = newSlide(titleHeading ? "title" : "plain", titleHeading);
-    if (subtitle) current.body.append(subtitle);
-    if (titleHeading) current = newSlide("plain", null);
-    for (const b of rest) {
-      if (b.tagName === "HR") { current = newSlide("plain", null); continue; }
-      if (isHeading(b) && level(b) < slideLevel) { newSlide("section", b); current = newSlide("plain", null); continue; }
-      if (isHeading(b) && level(b) === slideLevel) { current = newSlide("plain", b); continue; }
-      current.body.append(b);
+      slides.push({ page, slide, body, kind, title: heading ? heading.textContent.trim() : "" });
     }
     document.body.append(deck);
     document.documentElement.classList.add("exhibit-molded");
-    // Drop empty slides (a section title already shown, a trailing <hr>).
-    for (const s of [...slides]) {
-      if (!s.body.children.length && s.kind === "plain" && !s.slide.querySelector(".exhibit-slide-title")) { s.page.remove(); slides.splice(slides.indexOf(s), 1); }
-    }
     // A slide's one picture (a kit chart or diagram) takes the room the rest of the slide leaves, as
     // reveal.js's r-stretch does, before anything shrinks or moves to another slide: a chart redraws at that
     // height, a diagram is drawn at the size that fits it (growing up to larger labels, never below
@@ -82,9 +66,16 @@
         }
       }
     }
+    // A chart or diagram given a height by hand (the viewer's edit layer) keeps it: it is no slide picture
+    // to stretch. A chart's height the chart kit chose itself doesn't count.
+    const auto = window.__exhibitAutoHeight;
+    const sized = (el) => el.classList.contains("exhibit-diagram-wrap") ? el.hasAttribute("data-sized")
+      : !!el.style.height && !(auto && auto.has(el));
+    const handSized = new Set([...document.querySelectorAll(".exhibit-diagram-wrap"),
+      ...(window.__exhibitChartInfo ? window.__exhibitChartInfo.keys() : [])].filter(sized));
     const picture = (body) => {
-      const diagrams = layout ? [...body.querySelectorAll(".exhibit-diagram-wrap")].filter((w) => w.querySelector(".exhibit-diagram-box svg")) : [];
-      const charts = window.__exhibitChartInfo ? [...window.__exhibitChartInfo.keys()].filter((el) => body.contains(el)) : [];
+      const diagrams = layout ? [...body.querySelectorAll(".exhibit-diagram-wrap")].filter((w) => w.querySelector(".exhibit-diagram-box svg") && !handSized.has(w)) : [];
+      const charts = window.__exhibitChartInfo ? [...window.__exhibitChartInfo.keys()].filter((el) => body.contains(el) && !handSized.has(el)) : [];
       if (diagrams.length + charts.length !== 1) return null;
       return diagrams.length ? { kind: "diagram", el: diagrams[0], box: diagrams[0].querySelector(".exhibit-diagram-box") }
                              : { kind: "chart", el: charts[0] };
@@ -127,8 +118,9 @@
         }
       }
     }
-    // Fit: shrink to fit down to MIN_FIT; past that, continue on another slide, breaking between
-    // blocks and never right after a heading. A single block too tall even alone is scaled to fit.
+    // Fit: a slide that holds too much is shrunk until it fits; it never carries on to another slide (the
+    // slides are the page's: splitting one is the agent's job, and the outline reports shrunk_to). A slide's one
+    // kit picture takes the room the rest leaves first.
     // Shrinking is a transform on a body laid out 1/k as large, as reveal.js scales its slides, not CSS
     // zoom: under zoom, charts and other canvases read the mouse at k times its real position (ECharts
     // hovered the wrong bar, 2026-11-17), while transforms are mapped back by the browser.
@@ -146,89 +138,10 @@
     const fit = (s) => {
       const body = s.body;
       unshrink(body);
-      const pic = picture(body);
-      if (pic && !stretch(s, false)) {
-        // The picture comes first, as on a hand-made slide (one visual per slide): when what follows it
-        // costs it more than PICTURE_GIVE of the size it would have with only what comes before it (its
-        // heading, a lead-in), what follows goes on to a "(continued)" slide. Then it takes the room it
-        // has, readable or not (the page check warns about diagrams no view can show readably).
-        const kids = [...body.children], at = kids.findIndex((k) => k.contains(pic.el));
-        if (at >= 0 && at < kids.length - 1) {
-          const inner = pic.kind === "diagram" ? pic.box.querySelector("svg") : pic.el;
-          const picH = inner.getBoundingClientRect().height;
-          const after = body.scrollHeight - (kids[at + 1].getBoundingClientRect().top - body.getBoundingClientRect().top);
-          const here = roomFor(body, inner), without = here + after;
-          const size = (h) => pic.kind === "diagram" ? layout.textAt(pic.el, pic.box.clientWidth, h, { grow: true }) : Math.min(h, 420);
-          if (size(here) < size(without) * (1 - PICTURE_GIVE) && picH > 0) {
-            moveOn(s, kids.slice(at + 1));
-            return;
-          }
-        }
-        // Likewise when the text before it squeezes it: it moves on, with its lead-in (a short paragraph
-        // right before it), unless only headings come before it.
-        if (at > 0 && pic.kind === "diagram") {
-          let from = at;
-          const lead = kids[at - 1];
-          if (lead.tagName === "P" && lead.getBoundingClientRect().height < 80) from = at - 1;
-          const before = kids.slice(0, from);
-          if (before.some((k) => !isHeading(k))) {
-            const inner = pic.box.querySelector("svg");
-            const top = kids[from].getBoundingClientRect().top - body.getBoundingClientRect().top;
-            const here = roomFor(body, inner), alone = here + top;
-            if (layout.textAt(pic.el, pic.box.clientWidth, here, { grow: true })
-                < layout.textAt(pic.el, pic.box.clientWidth, alone, { grow: true }) * (1 - PICTURE_GIVE)) {
-              moveOn(s, kids.slice(from));
-              return;
-            }
-          }
-        }
-        stretch(s, true);
-      }
+      if (picture(body) && !stretch(s, false)) stretch(s, true);
       const room = body.clientHeight, need = body.scrollHeight;
       if (need <= room + 1) return;
-      if (need * MIN_FIT <= room) { shrink(body, Math.floor(room / need * 1000) / 1000); return; }
-      const kids = [...body.children];
-      const top = body.getBoundingClientRect().top;
-      let cut = kids.findIndex((k, i) => i > 0 && k.getBoundingClientRect().bottom - top > room / MIN_FIT);
-      if (cut === -1) cut = kids.length > 1 ? kids.length - 1 : 0;
-      while (cut > 1 && isHeading(kids[cut - 1])) cut--;
-      if (cut <= 0) {
-        // One block too tall even alone: like reveal.js's r-stretch, its biggest picture (svg, canvas,
-        // img, video) shrinks to the room left, keeping its shape; then the text shrinks if it must.
-        // A kit chart redraws at any size, so it gets a shorter box instead (its text stays readable).
-        // A slide's one kit picture fills what's left, even below readable text (the page check warns).
-        const fitted = stretch(s, true);
-        const charts = fitted || !window.__exhibitChartInfo ? [] : [...window.__exhibitChartInfo.keys()].filter((el) => kids[0].contains(el));
-        const chart = charts.sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0];
-        const media = chart || fitted ? null : [kids[0], ...kids[0].querySelectorAll("svg, canvas, img, video")]
-          .filter((m) => m.matches("svg, canvas, img, video") && !m.closest("svg svg"))
-          .sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0];
-        if (chart) {
-          const h = chart.getBoundingClientRect().height - (need - room) - 2;
-          chart.style.setProperty("height", Math.max(220, h) + "px", "important");
-        } else if (media) {
-          const r = media.getBoundingClientRect(), h = r.height - (need - room) - 2;
-          if (h >= r.height * 0.3) {
-            media.style.setProperty("height", h + "px", "important");
-            media.style.setProperty("width", Math.round(r.width * h / r.height) + "px", "important");
-            media.style.setProperty("max-width", "100%", "important");
-          }
-        }
-        const left = body.scrollHeight;
-        if (left > room + 1) shrink(body, Math.max(0.25, Math.floor(room / left * 1000) / 1000));
-        return;
-      }
-      moveOn(s, kids.slice(cut));
-    };
-    // Blocks that don't fit go on to a new "(continued)" slide after this one; both are fitted again.
-    const moveOn = (s, blocks) => {
-      const heading = s.title ? make("h2") : null;
-      if (heading) heading.textContent = s.title.replace(/\s*\(continued\)$/, "") + " (continued)";
-      const next = newSlide(s.kind === "title" ? "plain" : s.kind, heading);
-      s.page.after(next.page);
-      blocks.forEach((k) => next.body.append(k));
-      fit(s);
-      fit(next);
+      shrink(body, Math.max(MIN_SHRINK, Math.floor(room / need * 1000) / 1000));
     };
     [...slides].forEach(fit);
     // Pages and kits redraw for their new width (charts, a page's own SVG sized from its box), which can
@@ -260,6 +173,10 @@
       }
     });
   };
-  const run = () => ready().then(mold).catch((err) => console.error("exhibit mold:", err));
+  // Laid out without hand offsets (see mold-blocks.js): one moved off its slide would otherwise count as
+  // overflow and shrink the slide.
+  const unmoved = (on) => document.documentElement.classList.toggle("exhibit-unmoved", on);
+  const run = () => ready().then(() => { unmoved(true); return mold(); })
+    .catch((err) => console.error("exhibit mold:", err)).finally(() => unmoved(false));
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run); else run();
 })();

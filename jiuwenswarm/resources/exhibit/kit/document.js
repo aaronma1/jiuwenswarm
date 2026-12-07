@@ -133,7 +133,11 @@
   // (the text moved back) before each layout.
   const INLINE = /^(A|ABBR|B|BDI|BDO|BR|CITE|CODE|DATA|DFN|EM|I|KBD|MARK|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|U|VAR|DEL|INS)$/;
   let splits = [];
-  const plainText = (el) => el.tagName === "P" && !el.id && el instanceof HTMLElement
+  // A paragraph being typed in by hand (the viewer's edit layer, edit.js) is kept whole: split, its text
+  // would be in two elements carrying the same stamp.
+  let whole = null;
+  window.__exhibitEditWhole = (el) => { whole = el || null; if (stage) paginate(); };
+  const plainText = (el) => el !== whole && el.tagName === "P" && !el.id && el instanceof HTMLElement
     && [...el.querySelectorAll("*")].every((d) => INLINE.test(d.tagName) && !d.id);
   const leadIn = (el) => {
     if (el.tagName !== "P") return false;
@@ -238,7 +242,7 @@
     });
     list.forEach((el) => watcher.observe(el));
   };
-  const paginate = () => {
+  const layOut = () => {
     clear();
     const list = blocks(sheet, []);
     watch(list);
@@ -306,6 +310,13 @@
     current = -1;
     report();
   };
+  // Pages are laid out without hand offsets (an inline `translate` from the viewer's edit layer): a block
+  // dragged down would otherwise push the page breaks after it (see mold-blocks.js).
+  const paginate = () => {
+    const root = document.documentElement;
+    root.classList.add("exhibit-unmoved");
+    try { layOut(); } finally { root.classList.remove("exhibit-unmoved"); }
+  };
   const fitToWindow = () => {
     // The body's width, not the window's: the item rail may keep a gutter at the right (data-exhibit-rail-room).
     const room = (document.body && document.body.clientWidth) || document.documentElement.clientWidth;
@@ -359,6 +370,7 @@
       + ".exhibit-page-number{position:absolute;right:" + MS + "px;font:8pt/1 system-ui,sans-serif;color:#888}"
       + ".exhibit-page-gap{display:block!important;margin:0!important;padding:0!important;border:0!important}"
       + "@page{size:8.5in 11in;margin:0}"
+      + "html.exhibit-unmoved [style*=translate]{translate:none!important}"
       + "@media print{html.exhibit-paged,html.exhibit-paged body{background:none!important;padding:0!important}"
       + ".exhibit-page-stage{width:auto!important;height:auto!important;margin:0!important}"
       + "html.exhibit-paged .sheet{position:relative;transform:none!important}"

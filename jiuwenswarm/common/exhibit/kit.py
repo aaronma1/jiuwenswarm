@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.exhibit import exhibits
+from jiuwenswarm.common.exhibit import exhibits, source
 
 RESOURCES_DIR = Path(__file__).resolve().parents[2] / "resources" / "exhibit"
 KIT_DIR = RESOURCES_DIR / "kit"
@@ -450,8 +450,13 @@ def picture_page(page: str, view: str, *, exhibit_id: str, lib_base: str) -> str
     return inject_bridge(page, thumbnail=True, snapshot=True, exhibit_id=exhibit_id, lib_base=lib_base)
 
 
+def _edit_assets() -> str:
+    """The viewer's edit script and styles (selecting, moving and typing in the page)."""
+    return _style("edit", "edit.css") + _script("edit.js")
+
+
 def prepare_page(page: str, view: str = "page", *, check: bool = False, outline: bool = False,
-                 exhibit_id: str | None = None, lib_base: str = "", lang: str = "en") -> str:
+                 exhibit_id: str | None = None, lib_base: str = "", lang: str = "en", edit: bool = False) -> str:
     """The page as it is opened: laid out for a view, with the host's scripts added.
 
     Args:
@@ -463,10 +468,17 @@ def prepare_page(page: str, view: str = "page", *, check: bool = False, outline:
         exhibit_id: The exhibit, for the saved data of the check and outline copies.
         lib_base: The URL the libraries are loaded from (see inject_bridge).
         lang: The viewer's language (see inject_bridge).
+        edit: The viewer's copy for editing: the page's elements are stamped with data-ex-id (see source.stamp) and
+            the edit script and styles go first in the head, so the script's key handler runs before the slide
+            deck's. Not for the check and outline copies, which never get them.
 
     Returns:
         The HTML to show or to open in a browser.
     """
+    editing = edit and not check and not outline
+    if editing:
+        page = source.stamp(page)
     if view in ("slides", "document") and not check and exhibits.page_kind(page) == "":
         page = insert_in_head(page, mold_scripts(view, view=True))
-    return inject_bridge(page, check=check, exhibit_id=exhibit_id, outline=outline, lib_base=lib_base, lang=lang)
+    prepared = inject_bridge(page, check=check, exhibit_id=exhibit_id, outline=outline, lib_base=lib_base, lang=lang)
+    return insert_in_head(prepared, _edit_assets()) if editing else prepared

@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   AlertCircle,
   AtSign,
+  Bold,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
+  Italic,
   LoaderCircle,
   MessageSquareQuote,
   MoreHorizontal,
   PencilLine,
+  Plus,
+  Redo2,
   Table2,
   Trash2,
+  Undo2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { HTML_PREVIEW_SANDBOX } from '../../components/ArtifactsPanel/filePreviewModel';
@@ -29,6 +34,7 @@ import type { ExhibitView } from '../../types/message';
 import {
   deleteExhibits,
   downloadExport,
+  editExhibit,
   downloadFile,
   exhibitData,
   exportExhibit,
@@ -57,6 +63,22 @@ import {
   type ThumbSprite,
 } from './exhibitBridge';
 import { sendToChat } from './exhibitChat';
+import {
+  batchOps,
+  editCommand,
+  newEditSession,
+  toolbarFor,
+  pasteOps,
+  shiftIds,
+  shiftOps,
+  type EditButton,
+  type EditItem,
+  type EditOp,
+  type EditResult,
+  type EditShift,
+  type FormatCommand,
+} from './exhibitEdit';
+import { registerExhibitEditVisit } from './exhibitPanel';
 import { ExhibitDataPanel } from './ExhibitDataPanel';
 import { ExhibitThumbs } from './ExhibitThumbs';
 import { useDarkMode } from './useDarkMode';
@@ -68,6 +90,12 @@ const VIEWS: readonly ExhibitView[] = ['page', 'slides', 'document'];
 const COVER_TIMEOUT_MS = 10_000;
 /** One toast for an export: "Making…" is replaced by the result. */
 const EXPORT_TOAST = 'exhibit-export';
+/** While a visit holds the edit hold, it says so this often (the backend drops a hold silent for 90 s). */
+const HEARTBEAT_MS = 30_000;
+/** unsaved: text is being typed; it is saved when the text loses the focus, or when the viewer closes. */
+type SaveState = 'idle' | 'unsaved' | 'saving' | 'saved' | 'failed';
+/** A call to exhibit.edit waiting its turn; ops are numbered after the first `numbered` shift batches. */
+type EditTask = { ops: EditOp[]; numbered: number; load: number; live?: boolean } | { action: 'undo' | 'redo'; load: number };
 
 function isExhibitView(value: unknown): value is ExhibitView {
   return typeof value === 'string' && (VIEWS as readonly string[]).includes(value);
@@ -144,6 +172,7 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const [loaded, setLoaded] = useState(false);
   const [covered, setCovered] = useState(true);
   const [pager, setPager] = useState<{ current: number; total: number } | null>(null);
+  const [frameKey, setFrameKey] = useState(0);
   const [pageBox, setPageBox] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [charts, setCharts] = useState<ChartInfo[]>([]);
@@ -161,6 +190,43 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const snapshots = useRef(new Map<string, (result: { url?: string; error?: string }) => void>());
   const placeRestored = useRef(false);
   const thumbTimer = useRef(0);
+  // Hand edits (always on): what the page reports selected, the save state, and this visit's edit session.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const editSession = useMemo(() => newEditSession(), [exhibitId]);
+  const [editSel, setEditSel] = useState<{ items: EditItem[]; texting: boolean; seen: number }>({ items: [], texting: false, seen: 0 });
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+  /** What the visit can take back / put back, as the last edit result said. */
+  const [history, setHistory] = useState({ canUndo: false, canRedo: false });
+  /** Set by Delete slide: the next saved edit shows "Slide deleted" with Undo. */
+  const announceRef = useRef<'slideDeleted' | null>(null);
+  /** The edit queue, for callbacks made before it (the Undo button of a toast). */
+  const enqueueRef = useRef<(task: EditTask) => void>(() => undefined);
+  const [reloadTick, setReloadTick] = useState(0);
+  /** The stored text's revision of the version shown, sent with edits. */
+  const revRef = useRef<string | undefined>(undefined);
+  /** Text the frame is still typing, not saved yet: saved when the viewer closes first. */
+  const pendingTextRef = useRef<{ ops: EditOp[]; seen: number } | null>(null);
+  const exhibitIdRef = useRef(exhibitId);
+  exhibitIdRef.current = exhibitId;
+  const versionRef = useRef<number | undefined>(requestedVersion);
+  /**
+   * Whether edits apply to an older version the user chose to open (a new latest version is built from it). Otherwise
+   * edits go to the latest version, and a page the agent replaced meanwhile is refused as stale instead of being
+   * silently built over.
+   */
+  const editOlderRef = useRef(false);
+  /** This visit has edited since it last released the hold (heartbeats keep the hold while true). */
+  const heldRef = useRef(false);
+  /** Shift batches the frame was sent since the page loaded, in order (the frame counts them as "seen"). */
+  const shiftLog = useRef<EditShift[][]>([]);
+  const loadRef = useRef(0);
+  /** Operations aren't taken while the page is loading again (they were made on a page that is going away). */
+  const blockedRef = useRef(true);
+  const chainRef = useRef<Promise<void>>(Promise.resolve());
+  const clipboardRef = useRef<number[]>([]);
+  const pendingSelect = useRef<number[]>([]);
+  /** A version made by the edit just saved: already shown live, so switching to it doesn't load the page. */
+  const skipLoadFor = useRef<number | null>(null);
 
   // Page, slides and document are separate formats: an exhibit is only ever shown in its own, which the server
   // sends as meta.view. isFreeform: one page the viewer lays out (as opposed to an old preset's own pages).
@@ -168,6 +234,11 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const view: ExhibitView = meta?.kind ? meta.kind : isExhibitView(meta?.view) ? meta.view : (initialView ?? 'page');
   const title = meta?.title || t('exhibits.untitled');
   const place = placeKey(exhibitId, view);
+  const metaReady = meta !== null;
+
+  useEffect(() => {
+    versionRef.current = version;
+  }, [version]);
 
   useEffect(() => {
     let cancelled = false;
@@ -192,8 +263,16 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   }, [exhibitId, attempt]);
 
   useEffect(() => {
-    if (!meta || version === undefined) return;
+    if (!metaReady || version === undefined) return;
+    if (skipLoadFor.current === version) {
+      skipLoadFor.current = null;
+      return;
+    }
     let cancelled = false;
+    loadRef.current += 1;
+    blockedRef.current = true;
+    shiftLog.current = [];
+    setEditSel({ items: [], texting: false, seen: 0 });
     setLoaded(false);
     setCovered(true);
     setPager(null);
@@ -202,9 +281,13 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
     setSprite(null);
     setQuote(null);
     placeRestored.current = false;
-    getExhibitPage(exhibitId, version, view, lang)
+    getExhibitPage(exhibitId, version, view, lang, true)
       .then((loadedPage) => {
         if (cancelled) return;
+        revRef.current = loadedPage.rev;
+        // A new frame for every load: the same HTML again (Undo, or going back to the version the frame was opened
+        // on) would otherwise not reload a frame whose page was changed live, which then never reports back.
+        setFrameKey((value) => value + 1);
         setPage(loadedPage);
         // The version shown is the one the exhibit opens in next time, and the one the gallery pictures.
         if (loadedPage.version !== selectedVersion.current) {
@@ -218,7 +301,7 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
     return () => {
       cancelled = true;
     };
-  }, [exhibitId, meta, version, view, attempt, lang]);
+  }, [exhibitId, metaReady, version, view, attempt, lang, reloadTick]);
 
   useEffect(() => {
     if (!covered) return undefined;
@@ -263,6 +346,251 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
     },
     [t],
   );
+
+
+  // ---------------------------------------------------------------- hand edits
+  // Opened on a specific older version (a card from an earlier turn): edits build a new latest version from it.
+  const metaLoaded = meta !== null;
+  useEffect(() => {
+    if (!meta) return;
+    editOlderRef.current = versionRef.current !== undefined && versionRef.current !== meta.latest;
+    // Only on the first load of each exhibit: later reloads of the meta must not turn a stale page into an older one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exhibitId, metaLoaded]);
+
+  const refreshMeta = useCallback(() => {
+    getExhibit(exhibitId)
+      .then((loadedMeta) => setMeta(loadedMeta))
+      .catch(() => undefined);
+  }, [exhibitId]);
+
+  /** Load the page again (after a structural edit, undo or redo, or a refused edit), keeping the place. */
+  const reloadPage = useCallback((target?: number) => {
+    blockedRef.current = true;
+    skipLoadFor.current = null;
+    if (target) setVersion(target);
+    setReloadTick((value) => value + 1);
+  }, []);
+
+  const runTask = useCallback(
+    async (task: EditTask) => {
+      if (task.load !== loadRef.current) return;
+      setSaveState('saving');
+      let result: EditResult;
+      try {
+        result =
+          'action' in task
+            ? await editExhibit({ exhibitId, editSession, action: task.action })
+            : await editExhibit({
+                exhibitId,
+                editSession,
+                baseRev: revRef.current,
+                fromVersion: editOlderRef.current ? versionRef.current : undefined,
+                ops: shiftOps(task.ops, shiftLog.current.slice(task.numbered)),
+              });
+      } catch (err) {
+        const code = exhibitErrorCode(err);
+        if (code === 'nothing_to_undo' || code === 'nothing_to_redo') {
+          setSaveState(heldRef.current ? 'saved' : 'idle');
+          blockedRef.current = false;
+          toast.open({ content: t(code === 'nothing_to_undo' ? 'exhibits.edit.nothingToUndo' : 'exhibits.edit.nothingToRedo') });
+          return;
+        }
+        setSaveState('failed');
+        toast.open(
+          code === 'stale'
+            ? { content: t('exhibits.edit.stale'), variant: 'warning' }
+            : { content: t('exhibits.edit.saveFailed', { error: errorText(err) }), variant: 'error' },
+        );
+        // The page may show a change that wasn't saved: show what is stored.
+        if (code === 'stale') {
+          // Someone else (the agent) saved a newer page: show the latest one and the new version list.
+          editOlderRef.current = false;
+          versionRef.current = undefined;
+          setVersion(undefined);
+          setAttempt((value) => value + 1); // reads the meta again and opens its latest version
+
+        } else {
+          reloadPage(versionRef.current);
+        }
+        return;
+      }
+      heldRef.current = true;
+      editOlderRef.current = false; // the result is the latest version
+      setHistory({ canUndo: result.can_undo, canRedo: result.can_redo });
+      if (announceRef.current === 'slideDeleted' && !('action' in task)) {
+        toast.open({
+          content: t('exhibits.edit.slideDeleted'),
+          actions: [{ label: t('exhibits.edit.undoShort'), onClick: () => {
+            blockedRef.current = true;
+            enqueueRef.current({ action: 'undo', load: loadRef.current });
+          } }],
+          duration: 6,
+        });
+      }
+      announceRef.current = null;
+      if (result.rev) revRef.current = result.rev;
+      clipboardRef.current = shiftIds(clipboardRef.current, [result.shifts]);
+      const newVersion = result.version && result.version !== versionRef.current ? result.version : null;
+      if (newVersion) {
+        versionRef.current = newVersion;
+        refreshMeta();
+      }
+      // Add slide / Delete slide (live): the frame does the change in place, so the page isn't loaded again.
+      const live = 'live' in task && task.live === true && result.changed && task.load === loadRef.current;
+      if ((result.reload && !live) || task.load !== loadRef.current) {
+        pendingSelect.current = result.new_ids;
+        reloadPage(versionRef.current);
+      } else {
+        shiftLog.current.push(result.shifts);
+        postToFrame(editCommand.applied(result.shifts, result.new_ids, live));
+        if (live) blockedRef.current = false;
+        if (newVersion) {
+          skipLoadFor.current = newVersion;
+          setVersion(newVersion);
+        }
+        if (view !== 'page') askThumbs(800);
+      }
+      setSaveState('saved');
+    },
+    [askThumbs, editSession, exhibitId, postToFrame, refreshMeta, reloadPage, t, view],
+  );
+
+  const enqueue = useCallback(
+    (task: EditTask) => {
+      chainRef.current = chainRef.current.then(() => runTask(task)).catch(() => undefined);
+    },
+    [runTask],
+  );
+  enqueueRef.current = enqueue;
+
+  /** Operations as the frame numbered them (after `seen` shift batches). Structural ones reload the page. */
+  const queueOps = useCallback(
+    (ops: EditOp[], seen: number, live = false) => {
+      if (blockedRef.current) return;
+      for (const batch of batchOps(ops)) {
+        enqueue({ ops: batch, numbered: seen, load: loadRef.current, live });
+        if (batch.some((op) => op.op !== 'style' && op.op !== 'text')) {
+          blockedRef.current = true;
+          break;
+        }
+      }
+    },
+    [enqueue],
+  );
+
+  const undoRedo = useCallback(
+    (action: 'undo' | 'redo') => {
+      if (action === 'undo' ? !history.canUndo : !history.canRedo) return;
+      blockedRef.current = true;
+      enqueue({ action, load: loadRef.current });
+    },
+    [enqueue, history],
+  );
+
+  const selectedIds = useCallback(
+    () => shiftIds(editSel.items.map((item) => item.id), shiftLog.current.slice(editSel.seen)),
+    [editSel],
+  );
+
+  const handleEditKey = useCallback(
+    (name: 'undo' | 'redo' | 'copy' | 'paste') => {
+      if (name === 'undo' || name === 'redo') {
+        undoRedo(name);
+      } else if (name === 'copy') {
+        const ids = selectedIds();
+        if (!ids.length) return;
+        clipboardRef.current = ids;
+        toast.open({ content: t('exhibits.edit.copied'), variant: 'success' });
+      } else {
+        const ops = pasteOps(clipboardRef.current, selectedIds());
+        if (ops.length) queueOps(ops, shiftLog.current.length);
+      }
+    },
+    [queueOps, selectedIds, t, undoRedo],
+  );
+
+  const format = useCallback(
+    (cmd: FormatCommand, value?: unknown) => postToFrame(editCommand.format(cmd, value)),
+    [postToFrame],
+  );
+
+  /** Add slide / Delete slide / Add section: the frame works out what they touch (it knows the current slide). */
+  const structure = useCallback(
+    (cmd: 'addSlide' | 'deleteSlide' | 'addSection') => {
+      if (cmd === 'addSlide') {
+        // The new slide comes right after the current one: open the page there once it has loaded again.
+        savePlace(place, (pager?.current ?? 0) + 1);
+        format(cmd, { heading: t('exhibits.edit.newSlideTitle'), text: t('exhibits.edit.newSlideText') });
+      } else if (cmd === 'addSection') {
+        format(cmd, { heading: t('exhibits.edit.newSectionTitle'), text: t('exhibits.edit.newSectionText') });
+      } else {
+        announceRef.current = 'slideDeleted';
+        format(cmd);
+      }
+    },
+    [format, pager, place, t],
+  );
+
+  const askAgentAbout = useCallback(
+    (item: EditItem) => {
+      sendToAgent(itemReferenceFor(exhibitId, title, t('exhibits.edit.part'), item.text || item.tag, item.where));
+    },
+    [exhibitId, sendToAgent, t, title],
+  );
+
+  // One visit: heartbeats keep the hold while it has edits; closing the viewer or switching exhibit releases
+  // it, and so does sending a chat message (exhibitPanel.releaseExhibitEditsForChat).
+  useEffect(() => {
+    heldRef.current = false;
+    setHistory({ canUndo: false, canRedo: false });
+    setSaveState('idle');
+    clipboardRef.current = [];
+    const release = () => {
+      if (!heldRef.current) return;
+      heldRef.current = false;
+      void editExhibit({ exhibitId, editSession, action: 'release' }).catch(() => undefined);
+    };
+    const unregister = registerExhibitEditVisit(exhibitId, release);
+    const timer = window.setInterval(() => {
+      if (!heldRef.current) return;
+      void editExhibit({ exhibitId, editSession, action: 'heartbeat' })
+        .then((result) => {
+          if (result.holding || !heldRef.current) return;
+          // This visit's edits became a version (another tab edited, or the agent saved them after a long pause):
+          // its undo history is gone and the page may have changed, so show the exhibit as it is now.
+          heldRef.current = false;
+          setHistory({ canUndo: false, canRedo: false });
+          setSaveState('idle');
+          toast.open({ content: t('exhibits.edit.takenOver'), variant: 'warning' });
+          setAttempt((value) => value + 1);
+        })
+        .catch(() => undefined);
+    }, HEARTBEAT_MS);
+    return () => {
+      window.clearInterval(timer);
+      unregister();
+      // Text still being typed is saved, after any save already on its way, and only then is the hold released:
+      // a release that overtook a save would leave that save holding the exhibit.
+      const pending = pendingTextRef.current;
+      pendingTextRef.current = null;
+      const rev = revRef.current;
+      chainRef.current = chainRef.current
+        .then(async () => {
+          if (!pending) return;
+          await editExhibit({
+            exhibitId,
+            editSession,
+            // The latest rev of this exhibit: a save still on its way updates it, unless another exhibit opened.
+            baseRev: exhibitIdRef.current === exhibitId ? revRef.current : rev,
+            ops: shiftOps(pending.ops, shiftLog.current.slice(pending.seen)),
+          });
+          heldRef.current = true;
+        })
+        .catch(() => undefined)
+        .then(release);
+    };
+  }, [editSession, exhibitId, t]);
 
   const snapshot = useCallback(
     (item?: string) =>
@@ -408,13 +736,43 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
         case 'scroll':
           if (view !== 'slides' && placeRestored.current) savePlace(place, decision.y);
           break;
+        case 'edit-ready':
+          blockedRef.current = false;
+          postToFrame(editCommand.enable(true, pendingSelect.current));
+          pendingSelect.current = [];
+          break;
+        case 'edit-selection':
+          setEditSel({ items: decision.items, texting: decision.texting, seen: decision.seen });
+          break;
+        case 'edit-pending':
+          pendingTextRef.current = decision.ops.length ? { ops: decision.ops, seen: decision.seen } : null;
+          setSaveState((state) => {
+            if (state === 'saving') return state; // a save on its way says how it went
+            if (decision.ops.length) return 'unsaved';
+            return state === 'unsaved' ? (heldRef.current ? 'saved' : 'idle') : state;
+          });
+          break;
+        case 'edit-ops':
+          pendingTextRef.current = null;
+          queueOps(decision.ops, decision.seen, decision.live);
+          break;
+        case 'edit-reload':
+          reloadPage(versionRef.current);
+          break;
+        case 'edit-key':
+          handleEditKey(decision.name);
+          break;
+        case 'edit-notice':
+          announceRef.current = null;
+          toast.open({ content: t(`exhibits.edit.${decision.key}`), variant: 'warning' });
+          break;
         default:
           break;
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [askThumbs, exhibitId, handleItemAction, place, postToFrame, restorePlace, view]);
+  }, [askThumbs, exhibitId, handleEditKey, handleItemAction, place, postToFrame, queueOps, reloadPage, restorePlace, t, view]);
 
   // The page's item rail shows which chart Edit data is open on.
   useEffect(() => {
@@ -445,16 +803,23 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (view !== 'slides' || !pager || pager.total < 1) return;
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target as HTMLElement;
-      if (target.closest('input, textarea, select, [contenteditable], [role=listbox], [role=menu]')) return;
+      const inField = target.closest('input, textarea, select, [contenteditable], [role=listbox], [role=menu]');
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !inField && (key === 'z' || key === 'y')) {
+        event.preventDefault();
+        undoRedo(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+        return;
+      }
+      if (view !== 'slides' || !pager || pager.total < 1 || editSel.items.length) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (inField) return;
       const command = slidesKeyCommand(event.key);
       if (!command) return;
       event.preventDefault();
       sendPager(command);
     },
-    [pager, sendPager, view],
+    [editSel.items.length, pager, sendPager, undoRedo, view],
   );
 
   const saveTitle = useCallback(() => {
@@ -487,10 +852,11 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
       : meta
         ? Array.from({ length: Math.max(meta.latest, 1) }, (_, index) => index + 1)
         : [];
-    return [...versions].reverse().map((value) => ({
-      value: String(value),
-      label: value === meta?.latest ? t('exhibits.versionLatest', { version: value }) : t('exhibits.versionLabel', { version: value }),
-    }));
+    const edited = new Set((meta?.versions ?? []).filter((entry) => entry.edited_by_user).map((entry) => entry.version));
+    return [...versions].reverse().map((value) => {
+      const label = value === meta?.latest ? t('exhibits.versionLatest', { version: value }) : t('exhibits.versionLabel', { version: value });
+      return { value: String(value), label: edited.has(value) ? t('exhibits.edit.versionEdited', { label }) : label };
+    });
   }, [meta, t]);
 
   const exports = page?.exports ?? ['html', 'png'];
@@ -520,10 +886,26 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
   const showPager = view !== 'page' && pager !== null && pager.total >= 1;
   const showThumbs = isFreeform && showPager && (view === 'slides' || view === 'document');
   const chartsInHeader = charts.length > 0 && !page?.items;
+  const hasSelection = editSel.items.length > 0;
+  // The bar stays in place (no jumping); what can't be used right now is greyed out.
+  const editBar = metaReady && !error;
+  const drawnItem = editSel.items.find((item) => item.drawn) ?? null;
+  const canFormat = hasSelection || editSel.texting;
+  const editButtons: Record<EditButton, { label: string; title: string; icon: ReactNode; letter?: boolean; disabled: boolean; run: () => void }> = {
+    undo: { label: t('exhibits.edit.undoShort'), title: t('exhibits.edit.undo'), icon: <Undo2 size={15} aria-hidden="true" />, disabled: !history.canUndo, run: () => undoRedo('undo') },
+    redo: { label: t('exhibits.edit.redoShort'), title: t('exhibits.edit.redo'), icon: <Redo2 size={15} aria-hidden="true" />, disabled: !history.canRedo, run: () => undoRedo('redo') },
+    addSlide: { label: t('exhibits.edit.addSlide'), title: t('exhibits.edit.addSlideHint'), icon: <Plus size={15} aria-hidden="true" />, disabled: !loaded, run: () => structure('addSlide') },
+    deleteSlide: { label: t('exhibits.edit.deleteSlide'), title: t('exhibits.edit.deleteSlideHint'), icon: <Trash2 size={15} aria-hidden="true" />, disabled: !loaded || !pager || pager.total < 1, run: () => structure('deleteSlide') },
+    addSection: { label: t('exhibits.edit.addSection'), title: t('exhibits.edit.addSectionHint'), icon: <Plus size={15} aria-hidden="true" />, disabled: !loaded, run: () => structure('addSection') },
+    delete: { label: t('exhibits.edit.deleteShort'), title: t('exhibits.edit.delete'), icon: <Trash2 size={15} aria-hidden="true" />, disabled: !hasSelection, run: () => format('delete') },
+    bold: { label: t('exhibits.edit.bold'), title: t('exhibits.edit.boldHint'), icon: <Bold size={15} strokeWidth={2.6} aria-hidden="true" />, letter: true, disabled: !canFormat, run: () => format('bold') },
+    italic: { label: t('exhibits.edit.italic'), title: t('exhibits.edit.italicHint'), icon: <Italic size={15} aria-hidden="true" />, letter: true, disabled: !canFormat, run: () => format('italic') },
+  };
+  const olderVersion = meta !== null && version !== undefined && version !== meta.latest;
 
   return (
     <div className="exhibit-viewer" data-testid="exhibit-viewer" tabIndex={-1} onKeyDown={handleKeyDown}>
-      <div className="exhibit-viewer__bar">
+      <div className={`exhibit-viewer__bar${editBar ? ' has-edit' : ''}`}>
         {editingTitle !== null ? (
           <input
             className="exhibit-viewer__title-input"
@@ -549,13 +931,85 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
             {title}
           </button>
         )}
+        {editBar ? (
+          <>
+            <div
+              className="exhibit-viewer__editbar"
+              role="toolbar"
+              aria-label={t('exhibits.edit.toolbar')}
+              data-testid="exhibit-viewer-editbar"
+              // Buttons here keep the focus in the page, so words highlighted while typing stay highlighted.
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              {toolbarFor(view).map((group, index) => (
+                <span key={group.join('-')} className="exhibit-viewer__editgroup">
+                  {index > 0 ? <span className="exhibit-viewer__sep" aria-hidden="true" /> : null}
+                  {group.map((name) => {
+                    const button = editButtons[name];
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        className={`exhibit-viewer__editbtn${button.letter ? ' is-letter' : ''}`}
+                        title={button.title}
+                        aria-label={button.label}
+                        disabled={button.disabled}
+                        onClick={button.run}
+                        data-testid={`exhibit-edit-${name}`}
+                      >
+                        {button.icon}
+                        {button.letter ? null : <span>{button.label}</span>}
+                      </button>
+                    );
+                  })}
+                </span>
+              ))}
+            </div>
+            <span
+              className="exhibit-viewer__editend"
+              // Like the edit bar: clicking here keeps the focus (and the words highlighted) in the page.
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              {drawnItem ? (
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  icon={<MessageSquareQuote size={14} aria-hidden="true" />}
+                  title={t('exhibits.edit.drawnHint')}
+                  aria-label={t('exhibits.edit.askAgent')}
+                  onClick={() => askAgentAbout(drawnItem)}
+                  data-testid="exhibit-viewer-ask-agent"
+                >
+                  <span className="exhibit-viewer__asklabel">{t('exhibits.edit.askAgent')}</span>
+                </Button>
+              ) : null}
+              {saveState !== 'idle' ? (
+                <span
+                  className={`exhibit-viewer__save${saveState === 'failed' ? ' is-failed' : ''}`}
+                  title={
+                    saveState === 'saved' ? t('exhibits.edit.holdHint') : saveState === 'unsaved' ? t('exhibits.edit.unsavedHint') : undefined
+                  }
+                  role="status"
+                  data-testid="exhibit-viewer-save"
+                >
+                  {saveState === 'saving' ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : null}
+                  {t(`exhibits.edit.${saveState}`)}
+                </span>
+              ) : null}
+            </span>
+          </>
+        ) : null}
         {versionOptions.length > 1 ? (
           <Select
-            className="w-[124px]"
+            className="min-w-[124px] max-w-[240px]"
             aria-label={t('exhibits.versionSwitch')}
             options={versionOptions}
             value={String(version ?? meta?.latest ?? '')}
-            onChange={(value) => setVersion(Number(value))}
+            onChange={(value) => {
+              const picked = Number(value);
+              editOlderRef.current = meta !== null && picked !== meta.latest;
+              setVersion(picked);
+            }}
           />
         ) : versionOptions.length === 1 ? (
           <span className="text-xs text-text-meta">{t('exhibits.versionLabel', { version: meta?.latest ?? 1 })}</span>
@@ -666,6 +1120,11 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
           </DropdownMenu>
         </span>
       </div>
+      {olderVersion ? (
+        <div className="exhibit-viewer__hint" data-testid="exhibit-viewer-older-hint">
+          {t('exhibits.edit.olderHint', { latest: meta?.latest ?? 0 })}
+        </div>
+      ) : null}
       <div ref={bodyRef} className="exhibit-viewer__body">
         {showThumbs ? (
           <ExhibitThumbs
@@ -679,6 +1138,7 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
         <div className="exhibit-viewer__stage">
           {page ? (
             <iframe
+              key={frameKey}
               ref={frameRef}
               title={meta?.title || t('exhibits.frameTitle')}
               srcDoc={page.html}
@@ -695,7 +1155,7 @@ export function ExhibitViewer({ exhibitId, version: requestedVersion, initialVie
               {t('exhibits.loading')}
             </div>
           ) : null}
-          {quote ? (
+          {quote && !editSel.items.length && !editSel.texting ? (
             <button
               type="button"
               className="exhibit-viewer__quote"

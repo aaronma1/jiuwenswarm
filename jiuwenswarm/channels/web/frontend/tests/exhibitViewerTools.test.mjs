@@ -108,5 +108,5 @@ test('typed numbers and file names', () => {
 test('the viewer keeps the frame sandboxed and sends the page the app theme', async () => {
   const source = await readFile(new URL('../src/features/exhibits/ExhibitViewer.tsx', import.meta.url), 'utf8');
   assert.match(source, /colorScheme: dark \? 'dark' : 'light'/);
-  assert.match(source, /getExhibitPage\(exhibitId, version, view, lang\)/);
+  assert.match(source, /getExhibitPage\(exhibitId, version, view, lang, true\)/);
 });

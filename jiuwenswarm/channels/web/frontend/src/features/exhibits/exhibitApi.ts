@@ -1,6 +1,7 @@
 import { webRequest } from '../../services/webClient';
 import { getGatewayApiRoot } from '../../utils/env';
 import { buildLibBase, type ExhibitDataParams } from './exhibitBridge';
+import { readEditResult, type EditAction, type EditOp, type EditResult } from './exhibitEdit';
 import type { ExhibitView } from '../../types/message';
 
 export type ExhibitKind = '' | 'slides' | 'document';
@@ -9,6 +10,8 @@ export interface ExhibitVersionInfo {
   version: number;
   created_at?: string;
   summary?: string;
+  /** The user changed this version by hand in the viewer. */
+  edited_by_user?: boolean;
 }
 
 export interface ExhibitMeta {
@@ -35,6 +38,8 @@ export interface ExhibitPage {
   items?: boolean;
   /** The formats the Export menu offers for this version in this view, in menu order. */
   exports?: ExhibitExportFormat[];
+  /** The stored text's revision (sha1), sent back with edits; only with edit. */
+  rev?: string;
 }
 
 const REQUEST_OPTIONS = { timeoutMs: 30_000 };
@@ -53,12 +58,46 @@ export function getExhibitPage(
   version: number | undefined,
   view: ExhibitView,
   lang?: string,
+  edit?: boolean,
 ): Promise<ExhibitPage> {
   return webRequest<ExhibitPage>(
     'exhibit.page',
-    { exhibit_id: exhibitId, ...(version ? { version } : {}), view, lib_base: libBase(), ...(lang ? { lang } : {}) },
+    {
+      exhibit_id: exhibitId,
+      ...(version ? { version } : {}),
+      view,
+      lib_base: libBase(),
+      ...(lang ? { lang } : {}),
+      ...(edit ? { edit: true } : {}),
+    },
     REQUEST_OPTIONS,
   );
+}
+
+/**
+ * Hand edits made in the viewer: operations on the stamped page, or undo / redo / heartbeat / release.
+ * Heartbeat and release answer {}; the others answer an EditResult.
+ */
+export async function editExhibit(params: {
+  exhibitId: string;
+  editSession: string;
+  baseRev?: string;
+  fromVersion?: number;
+  ops?: EditOp[];
+  action?: EditAction;
+}): Promise<EditResult> {
+  const result = await webRequest<unknown>(
+    'exhibit.edit',
+    {
+      exhibit_id: params.exhibitId,
+      edit_session: params.editSession,
+      ...(params.baseRev ? { base_rev: params.baseRev } : {}),
+      ...(params.fromVersion ? { from_version: params.fromVersion } : {}),
+      ...(params.ops ? { ops: params.ops } : { action: params.action }),
+    },
+    REQUEST_OPTIONS,
+  );
+  return readEditResult(result);
 }
 
 export interface ExhibitExportFile {
